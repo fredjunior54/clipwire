@@ -2,10 +2,12 @@
   <img src="assets/logo.png" alt="ClipWire logo" width="220">
 </p>
 <h1 align="center">ClipWire</h1>
-<p align="center"><strong>V0.1.8</strong></p>
+<p align="center"><strong>V0.1.9</strong></p>
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Linux-333333" alt="Platform: Linux">
   <img src="https://img.shields.io/badge/transport-TLS%201.3-006B54" alt="Transport: TLS 1.3">
+  <img src="https://img.shields.io/badge/language-Rust-CE412B?logo=rust&amp;logoColor=white" alt="Language: Rust">
+  <a href="https://github.com/fredjunior54/clipwire/releases/latest"><img src="https://img.shields.io/github/v/release/fredjunior54/clipwire" alt="Latest GitHub release"></a>
 </p>
 
 > Sync plain-text clipboards across Linux machines over **TLS 1.3**.
@@ -73,7 +75,7 @@ terminal, but it still needs access to the local clipboard.
 With no arguments, **clipwire** prints its version followed by the help text:
 
 ```text
-clipwire version 0.1.8
+clipwire version 0.1.9
 
 Sync clipboard across machines via TCP/IP
 ...
