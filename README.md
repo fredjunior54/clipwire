@@ -2,7 +2,7 @@
   <img src="assets/logo.png" alt="ClipWire logo" width="220">
 </p>
 <h1 align="center">ClipWire</h1>
-<p align="center"><strong>V0.1.11</strong></p>
+<p align="center"><strong>V0.1.12</strong></p>
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Linux-333333" alt="Platform: Linux">
   <img src="https://img.shields.io/badge/transport-TLS%201.3-006B54" alt="Transport: TLS 1.3">
@@ -43,7 +43,8 @@ cargo install --locked --path .
 
 ## ▶️ Usage
 
-Run `clipwire` and choose **Server** or **Client** on first launch.
+Run `clipwire`. On first launch, use the **Device Mode** switch to choose **Client** or **Server**,
+then select **Continue**.
 
 1. On the **server**, choose a local listen address and port, then select **Start Server**.
    Select the **Tailscale** address to listen only there. The default port is **8484**.
@@ -52,7 +53,7 @@ Run `clipwire` and choose **Server** or **Client** on first launch.
    codes match. The client saves the pairing and begins syncing automatically.
 
 On later launches, the server starts on its saved address and port. The paired client reconnects
-when the server is reachable. Choose **Change mode** after stopping the current server or disconnecting
+when the server is reachable. To use the **Device Mode** switch again, stop the server or disconnect
 from the current client session.
 
 Closing the window keeps sync running when the system tray is available. Open it again from the
@@ -62,7 +63,7 @@ window exits the app.
 Use `clipwire --help` for the available options and `clipwire --version` (or `-V`) for the version:
 
 ```text
-clipwire version 0.1.11
+clipwire version 0.1.12
 ```
 
 ### 🧰 Helper Script
@@ -112,14 +113,17 @@ saved settings. This can be useful when starting ClipWire with your graphical se
 ├── Cargo.lock
 ├── Cargo.toml
 ├── assets/
+│   ├── fonts/             # Desktop fonts and licenses
 │   ├── icon.png           # Window and tray icon
 │   └── logo.png           # README logo
-├── run.sh                 # Connects to the saved server
+├── run.sh                 # Launches the desktop app
 ├── scripts/
 │   └── bump-version.sh    # Bumps the patch version and syncs the README
 └── src/
     ├── main.rs            # Desktop entry point, help, and version
     ├── desktop.rs         # egui screens, background jobs, and tray
+    ├── desktop/
+    │   └── style.rs       # Catppuccin Mocha theme and mode switch
     ├── pairing.rs         # Interactive pairing and client authentication
     ├── state.rs           # Local identity and pairing storage
     ├── tls.rs             # TLS transport and certificate pinning
@@ -144,4 +148,4 @@ saved settings. This can be useful when starting ClipWire with your graphical se
 
 ## 📄 License
 
-Personal use.
+Personal use. The bundled fonts have [separate licenses](assets/fonts/NERD-FONTS.txt).

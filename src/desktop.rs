@@ -1,11 +1,14 @@
+mod style;
+
 use crate::state::{DesktopSettings, Pairing, Role, State, DEFAULT_PORT};
 use crate::{client, clipboard, pairing, server, tls};
-use eframe::egui::{self, Color32, ViewportCommand};
+use eframe::egui::{self, ViewportCommand};
 use ksni::blocking::TrayMethods;
 use ksni::menu::{MenuItem, StandardItem};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
+use style::{section, surface, BASE, GAP, GREEN};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot};
@@ -13,8 +16,6 @@ use tokio::task::JoinHandle;
 
 const UI_TICK: Duration = Duration::from_millis(150);
 const COMPARISON_TIMEOUT: Duration = Duration::from_secs(90);
-const MAUVE: Color32 = Color32::from_rgb(203, 166, 247);
-const GREEN: Color32 = Color32::from_rgb(166, 227, 161);
 
 type Events = mpsc::UnboundedSender<Event>;
 
@@ -128,22 +129,14 @@ pub fn run() -> Result<(), String> {
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_app_id("clipwire")
+                .with_transparent(false)
                 .with_icon(icon)
                 .with_inner_size([500.0, 460.0])
                 .with_min_inner_size([340.0, 340.0]),
             ..Default::default()
         },
         Box::new(move |cc| {
-            let mut visuals = egui::Visuals::dark();
-            visuals.panel_fill = Color32::from_rgb(30, 30, 46);
-            visuals.window_fill = visuals.panel_fill;
-            visuals.extreme_bg_color = Color32::from_rgb(24, 24, 37);
-            visuals.error_fg_color = Color32::from_rgb(243, 139, 168);
-            cc.egui_ctx.set_visuals(visuals);
-            cc.egui_ctx.all_styles_mut(|style| {
-                style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-                style.spacing.button_padding = egui::vec2(12.0, 6.0);
-            });
+            style::install(&cc.egui_ctx);
             Ok(Box::new(App::new(
                 runtime, state, settings, actions, has_tray,
             )))
@@ -160,6 +153,7 @@ struct App {
     runtime: Runtime,
     state: State,
     role: Option<Role>,
+    first_server: bool,
     listen_ip: IpAddr,
     listen_port: String,
     addresses: Vec<(IpAddr, String)>,
@@ -195,6 +189,7 @@ impl App {
             runtime,
             state,
             role: settings.map(|s| s.role),
+            first_server: false,
             listen_ip: listen.ip(),
             listen_port: listen.port().to_string(),
             addresses: listen_addresses(),
@@ -480,97 +475,132 @@ impl eframe::App for App {
         }
     }
 
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        BASE.to_normalized_gamma_f32()
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading(egui::RichText::new("ClipWire").color(MAUVE));
-            ui.add_space(8.0);
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                match self.role {
-                    None => {
-                        ui.label("Choose how this device will sync its clipboard.");
-                        if ui.button("Server").clicked() {
-                            self.choose(Role::Server);
-                        }
-                        if ui.button("Client").clicked() {
-                            self.choose(Role::Client);
+        egui::CentralPanel::no_frame()
+            .frame(egui::Frame::new().fill(BASE).inner_margin(20))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    style::wordmark(ui);
+                    ui.add_space(GAP);
+                    self.mode_ui(ui);
+                    if let Some(role) = self.role {
+                        ui.add_space(GAP);
+                        match role {
+                            Role::Server => self.server_ui(ui),
+                            Role::Client => surface(ui, |ui| self.client_ui(ui)),
                         }
                     }
-                    Some(Role::Server) => self.server_ui(ui),
-                    Some(Role::Client) => self.client_ui(ui),
-                }
-                if let Some(error) = &self.error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
-                }
-                if self.role.is_some() && self.job.is_none() && ui.button("Change mode").clicked() {
-                    self.role = None;
-                    self.status.clear();
-                    self.error = None;
-                    self.revoke = None;
-                }
+                    if let Some(error) = &self.error {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    }
+                });
             });
-        });
         self.pairing_dialog(ui.ctx());
         self.revoke_dialog(ui.ctx());
     }
 }
 
 impl App {
-    fn server_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Server Configuration");
-        ui.label(&self.status);
-        ui.add_enabled_ui(self.job.is_none(), |ui| {
-            ui.label("Listen address");
-            egui::ComboBox::from_id_salt("listen-address")
-                .selected_text(
-                    self.addresses
-                        .iter()
-                        .find(|(ip, _)| *ip == self.listen_ip)
-                        .map_or_else(|| self.listen_ip.to_string(), |(_, label)| label.clone()),
-                )
-                .show_ui(ui, |ui| {
-                    for (ip, label) in &self.addresses {
-                        ui.selectable_value(&mut self.listen_ip, *ip, label);
-                    }
+    fn mode_ui(&mut self, ui: &mut egui::Ui) {
+        surface(ui, |ui| {
+            section(ui, '\u{f013}', "Device Mode");
+            let mut server = self
+                .role
+                .map_or(self.first_server, |role| matches!(role, Role::Server));
+            let changed = ui
+                .add_enabled_ui(self.job.is_none(), |ui| {
+                    ui.horizontal(|ui| {
+                        style::mode_label(ui, "Client", !server);
+                        let changed = style::mode_switch(ui, &mut server).changed();
+                        style::mode_label(ui, "Server", server);
+                        changed
+                    })
+                    .inner
+                })
+                .inner;
+            if self.role.is_none() {
+                self.first_server = server;
+                ui.label(if server {
+                    "Listen for paired devices."
+                } else {
+                    "Pair with a ClipWire server."
                 });
-            if ui.small_button("Refresh addresses").clicked() {
-                self.addresses = listen_addresses();
-            }
-            ui.label("Port");
-            ui.add(egui::TextEdit::singleline(&mut self.listen_port).desired_width(100.0));
-            if ui.button("Start Server").clicked() {
-                self.start_server();
+                if ui.button("Continue").clicked() {
+                    self.choose(if server { Role::Server } else { Role::Client });
+                }
+            } else if changed {
+                self.choose(if server { Role::Server } else { Role::Client });
+            } else if self.job.is_some() {
+                ui.label("Stop the current session to switch modes.");
             }
         });
-        if let Some(job) = &self.job {
-            if ui
-                .add_enabled(job.stop.is_some(), egui::Button::new("Stop Server"))
-                .clicked()
-            {
-                self.stop_job();
+    }
+
+    fn server_ui(&mut self, ui: &mut egui::Ui) {
+        surface(ui, |ui| {
+            section(ui, '\u{f233}', "Server Configuration");
+            ui.label(&self.status);
+            ui.add_enabled_ui(self.job.is_none(), |ui| {
+                ui.label("Listen address");
+                egui::ComboBox::from_id_salt("listen-address")
+                    .selected_text(
+                        self.addresses
+                            .iter()
+                            .find(|(ip, _)| *ip == self.listen_ip)
+                            .map_or_else(|| self.listen_ip.to_string(), |(_, label)| label.clone()),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (ip, label) in &self.addresses {
+                            ui.selectable_value(&mut self.listen_ip, *ip, label);
+                        }
+                    });
+                if ui.small_button("Refresh addresses").clicked() {
+                    self.addresses = listen_addresses();
+                }
+                ui.label("Port");
+                ui.add(egui::TextEdit::singleline(&mut self.listen_port).desired_width(100.0));
+                if ui.button("Start Server").clicked() {
+                    self.start_server();
+                }
+            });
+            if let Some(job) = &self.job {
+                if ui
+                    .add_enabled(job.stop.is_some(), egui::Button::new("Stop Server"))
+                    .clicked()
+                {
+                    self.stop_job();
+                }
             }
-        } else {
-            ui.add_space(12.0);
-            ui.heading("Paired Clients");
-            if self.clients.is_empty() {
-                ui.label("No paired clients.");
-            }
-            for (id, address) in &self.clients {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!(
-                        "{} · {}",
-                        address.as_deref().unwrap_or("Unknown address"),
-                        &id[..12]
-                    ));
-                    if ui.button("Revoke").clicked() {
-                        self.revoke = Some(id.clone());
-                    }
-                });
-            }
+        });
+        if self.job.is_none() {
+            ui.add_space(GAP);
+            surface(ui, |ui| {
+                section(ui, '\u{f0ac}', "Paired Clients");
+                if self.clients.is_empty() {
+                    ui.label("No paired clients.");
+                }
+                for (id, address) in &self.clients {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!(
+                            "{} · {}",
+                            address.as_deref().unwrap_or("Unknown address"),
+                            &id[..12]
+                        ));
+                        if ui.button("Revoke").clicked() {
+                            self.revoke = Some(id.clone());
+                        }
+                    });
+                }
+            });
         }
     }
 
     fn client_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Server Configuration");
+        section(ui, '\u{f0ac}', "Server Connection");
         if let Some((address, id)) = &self.paired {
             ui.label(format!("Paired server: {address}"));
             ui.label(format!("Client ID: {}", &id[..12]));
@@ -623,7 +653,7 @@ impl App {
             return;
         };
         let modal = egui::Modal::new(egui::Id::new("confirm-pairing")).show(ctx, |ui| {
-            ui.heading(egui::RichText::new("Confirm Pairing").color(MAUVE));
+            section(ui, '\u{f023}', "Confirm Pairing");
             ui.label(&approval.peer);
             ui.label("Confirm only if both devices show the same code.");
             ui.vertical_centered(|ui| {
@@ -660,7 +690,7 @@ impl App {
             return;
         };
         let modal = egui::Modal::new(egui::Id::new("revoke-client")).show(ctx, |ui| {
-            ui.heading("Revoke Client");
+            section(ui, '\u{f014}', "Revoke Client");
             ui.label(format!("Client {} will need to pair again.", &id[..12]));
             ui.horizontal(|ui| {
                 if ui.button("Revoke").clicked() {
