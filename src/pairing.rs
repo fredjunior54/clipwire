@@ -117,8 +117,14 @@ pub async fn within<T>(
         .map_err(|_| "Request timed out.")?
 }
 
+const CODE_DIGITS: u32 = 4;
+
 fn display_code(bytes: [u8; 8]) -> u32 {
-    (u64::from_be_bytes(bytes) % 100_000_000) as u32
+    (u64::from_be_bytes(bytes) % 10_u64.pow(CODE_DIGITS)) as u32
+}
+
+pub fn format_code(code: u32) -> String {
+    format!("{code:0width$}", width = CODE_DIGITS as usize)
 }
 
 #[cfg(test)]
@@ -127,6 +133,13 @@ mod tests {
     use crate::clipboard::Clipboard;
     use std::sync::{Arc, Mutex};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn pairing_code_has_exactly_four_digits() {
+        assert_eq!(format_code(display_code(0_u64.to_be_bytes())), "0000");
+        assert_eq!(format_code(display_code(10_042_u64.to_be_bytes())), "0042");
+        assert_eq!(format_code(display_code(9_999_u64.to_be_bytes())), "9999");
+    }
 
     #[derive(Default)]
     struct MemoryClipboard(Mutex<String>);

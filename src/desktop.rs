@@ -905,7 +905,7 @@ impl App {
             ui.label("Confirm only if both devices show the same code.");
             ui.vertical_centered(|ui| {
                 ui.label(
-                    egui::RichText::new(format!("{:08}", approval.code))
+                    egui::RichText::new(pairing::format_code(approval.code))
                         .size(28.0)
                         .strong()
                         .color(GREEN),
