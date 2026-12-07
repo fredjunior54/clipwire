@@ -2,7 +2,7 @@
   <img src="assets/logo.png" alt="ClipWire logo" width="220">
 </p>
 <h1 align="center">ClipWire</h1>
-<p align="center"><strong>V0.1.10</strong></p>
+<p align="center"><strong>V0.1.11</strong></p>
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Linux-333333" alt="Platform: Linux">
   <img src="https://img.shields.io/badge/transport-TLS%201.3-006B54" alt="Transport: TLS 1.3">
@@ -18,8 +18,7 @@ any connected machine to make it available to paste on the others. Images and fi
 
 ## ✅ Requirements
 
-- **Clipboard sync:** A Linux graphical session on each machine running `serve` or `connect`.
-  The `pair` command does not need a clipboard backend.
+- **Desktop:** A Linux graphical session on both machines. A compatible system tray is optional.
 - **Clipboard backend:**
   - **Wayland:** `wl-clipboard` (`wl-paste` / `wl-copy`)
   - **X11:** `xclip`
@@ -44,67 +43,50 @@ cargo install --locked --path .
 
 ## ▶️ Usage
 
-Start the **server** in an interactive terminal:
+Run `clipwire` and choose **Server** or **Client** on first launch.
 
-```bash
-clipwire serve
-```
+1. On the **server**, choose a local listen address and port, then select **Start Server**.
+   Select the **Tailscale** address to listen only there. The default port is **8484**.
+2. On the **client**, enter the server's IP address or hostname and port, then select **Pair**.
+3. Compare the **eight-digit code** shown in both windows. Select **Yes** on both devices only if the
+   codes match. The client saves the pairing and begins syncing automatically.
 
-On the **client**, open an interactive terminal and run the following with the server's IP address
-or hostname. Replace `192.168.1.26` with your server's address:
+On later launches, the server starts on its saved address and port. The paired client reconnects
+when the server is reachable. Choose **Change mode** after stopping the current server or disconnecting
+from the current client session.
 
-```bash
-clipwire pair 192.168.1.26
-```
+Closing the window keeps sync running when the system tray is available. Open it again from the
+**ClipWire** tray icon, or choose **Quit** to stop syncing and exit. Without a tray, closing the
+window exits the app.
 
-Both terminals display an **eight-digit code**. Compare them and type `yes` in **both** terminals
-only if the codes match. If they differ, decline and do not connect. Confirmations expire after 90
-seconds. Pairing saves the server on the client but does not start clipboard sync.
-
-Start syncing on the client:
-
-```bash
-clipwire connect
-```
-
-Pair once per client. On later runs, start the server with `clipwire serve` and connect each client
-with `clipwire connect`. The server can accept clients that are already paired without an interactive
-terminal, but it still needs access to the local clipboard.
-
-With no arguments, **clipwire** prints its version followed by the help text:
+Use `clipwire --help` for the available options and `clipwire --version` (or `-V`) for the version:
 
 ```text
-clipwire version 0.1.10
-
-Sync clipboard across machines via TCP/IP
-...
+clipwire version 0.1.11
 ```
-
-You can also check the version with `clipwire --version` (or `-V`).
 
 ### 🧰 Helper Script
 
-`run.sh` waits **10 seconds** before connecting to the saved server. This is useful when launching
-with your graphical session, before the display server is ready:
+`run.sh` waits **10 seconds** and launches the desktop app from `target/release/clipwire` with its
+saved settings. This can be useful when starting ClipWire with your graphical session:
 
 ```bash
 ./run.sh
 ```
 
-The script requires a completed pairing and a built binary at `target/release/clipwire`.
-
 ## ⚙️ Configuration
 
-- **Server listen address:** `clipwire serve --listen 192.168.1.26:8484` restricts the listener to a
-  specific local address. The default is `0.0.0.0:8484`.
-- **Pairing address:** `clipwire pair <HOST>` uses port `8484`. Use `HOST:PORT` (or `[IPv6]:PORT`) to
-  specify a different port.
-- **Saved state:** Clipwire stores its server identity, paired client authorizations, and the client's
-  saved pairing in `$XDG_CONFIG_HOME/clipwire` (defaults to `~/.config/clipwire`). Keep this directory
-  private. Each client saves one server; a successful new pairing replaces the previous selection.
-- **Upgrading:** Older plaintext clients and flags (`--server`, `--join`, `--bind`, and `--port`) are
-  not supported. Upgrade both ends and pair before connecting. If the server certificate changes,
-  `connect` refuses the connection; pair again only after confirming the expected change.
+- **Listen address:** The default is all IPv4 interfaces (`0.0.0.0`). Choose a specific interface to
+  restrict where the server listens. Both port fields start at `8484`.
+- **Saved state:** Desktop preferences, the server identity, and pairings are stored in
+  `$XDG_CONFIG_HOME/clipwire` (defaults to `~/.config/clipwire`). Each client saves one server.
+- **Remove Pairing:** Use this on the client to disconnect and forget the server locally. It does
+  not revoke the client's authorization on the server.
+- **Revoke a client:** Stop the server, open **Paired Clients**, and revoke the matching client ID.
+  The client shows its ID on its configuration screen. Start the server again; only the revoked
+  client needs to pair again. The server's certificate does not change.
+- **Upgrading:** Existing TLS pairings still work. The desktop app replaces the `serve`, `pair`, and
+  `connect` terminal commands. Update any scripts that call them.
 
 ## 🔄 How It Works
 
@@ -130,13 +112,14 @@ The script requires a completed pairing and a built binary at `target/release/cl
 ├── Cargo.lock
 ├── Cargo.toml
 ├── assets/
+│   ├── icon.png           # Window and tray icon
 │   └── logo.png           # README logo
 ├── run.sh                 # Connects to the saved server
 ├── scripts/
 │   └── bump-version.sh    # Bumps the patch version and syncs the README
 └── src/
-    ├── main.rs            # Entry point and command dispatch
-    ├── cli.rs             # CLI commands and options (clap)
+    ├── main.rs            # Desktop entry point, help, and version
+    ├── desktop.rs         # egui screens, background jobs, and tray
     ├── pairing.rs         # Interactive pairing and client authentication
     ├── state.rs           # Local identity and pairing storage
     ├── tls.rs             # TLS transport and certificate pinning
@@ -157,7 +140,7 @@ The script requires a completed pairing and a built binary at `target/release/cl
   and `cargo test --locked`.
 - **Version:** `Cargo.toml` is the source of truth. The binary reads `CARGO_PKG_VERSION` at build time.
   See [`AGENTS.md`](AGENTS.md) for the release workflow.
-- **No daemon:** keep the process running in the foreground or under your session manager.
+- **Runtime:** ClipWire runs in your graphical session, not as a headless daemon.
 
 ## 📄 License
 

@@ -2,7 +2,7 @@
 
 ## Project
 
-- Clipwire is a Rust CLI that syncs plain-text clipboards over TCP. `src/main.rs` selects the server or client, `src/protocol.rs` defines the wire format, and `src/clipboard/` contains the Wayland and X11 backends.
+- ClipWire is a Rust/egui desktop app that syncs plain-text clipboards over TLS. `src/desktop.rs` handles role selection, pairing dialogs, and the tray; `src/protocol.rs` defines the wire format; `src/clipboard/` contains the Wayland and X11 backends.
 - Keep the README in American English and aligned with actual behavior. Keep the TLS and pairing requirements explicit. Never add a plaintext fallback.
 
 ## End-of-Iteration Releases

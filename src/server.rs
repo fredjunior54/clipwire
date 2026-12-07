@@ -1,37 +1,33 @@
 use crate::clipboard::Clipboard;
-use crate::pairing::{confirm, pair_server, within};
+use crate::pairing::{pair_server, within};
 use crate::protocol::{encode_message, read_control, read_message, write_message, Message};
 use crate::state::State;
 use crate::tls;
 use std::collections::HashMap;
-use std::io::{self, IsTerminal};
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::io::{self as async_io, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinSet;
 use tokio_rustls::server::TlsStream;
 
 pub(crate) const MAX_PENDING_CONNECTIONS: usize = 32;
 type PendingFrame = Option<Arc<[u8]>>;
 type PeerMap = Arc<Mutex<HashMap<u64, watch::Sender<PendingFrame>>>>;
 
-pub async fn run(
-    addr: SocketAddr,
-    state: State,
-    clipboard: Arc<dyn Clipboard>,
-) -> Result<(), String> {
-    let listener = TcpListener::bind(addr)
-        .await
-        .map_err(|e| format!("Failed to bind to {addr}: {e}"))?;
-    serve(listener, state, clipboard).await
-}
-
-pub(crate) async fn serve(
+pub(crate) async fn serve<F, Fut>(
     listener: TcpListener,
     state: State,
     clipboard: Arc<dyn Clipboard>,
-) -> Result<(), String> {
+    approve: F,
+    stop: impl Future<Output = ()>,
+) -> Result<(), String>
+where
+    F: Fn(u32, SocketAddr) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Result<bool, String>> + Send,
+{
     let acceptor = tls::acceptor(state.identity()?)?;
     let state = Arc::new(state);
     let pairing = Arc::new(Mutex::new(()));
@@ -48,7 +44,8 @@ pub(crate) async fn serve(
     let server_clipboard = clipboard.clone();
     let server_peers = peers.clone();
     let last_poll = last.clone();
-    tokio::spawn(async move {
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
         loop {
             tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
 
@@ -70,12 +67,18 @@ pub(crate) async fn serve(
         }
     });
 
+    tokio::pin!(stop);
     for next_id in 0u64.. {
-        let (socket, peer_addr) = listener
-            .accept()
-            .await
-            .map_err(|e| format!("Failed to accept connection: {}", e))?;
-
+        let (socket, peer_addr) = loop {
+            tokio::select! {
+                _ = &mut stop => {
+                    tasks.shutdown().await;
+                    return Ok(());
+                }
+                _ = tasks.join_next(), if !tasks.is_empty() => {},
+                incoming = listener.accept() => break incoming.map_err(|e| format!("Accept connection: {e}"))?,
+            }
+        };
         let Ok(permit) = pending.clone().try_acquire_owned() else {
             // Drop the socket before spawning a task or starting TLS.
             continue;
@@ -88,7 +91,8 @@ pub(crate) async fn serve(
         let clipboard = clipboard.clone();
         let last = last.clone();
 
-        tokio::spawn(async move {
+        let approve = approve.clone();
+        tasks.spawn(async move {
             let result = async {
                 let mut stream = within(tls::HANDSHAKE_TIMEOUT, async {
                     acceptor
@@ -101,12 +105,12 @@ pub(crate) async fn serve(
                 match within(tls::HANDSHAKE_TIMEOUT, read_control(&mut stream)).await? {
                     Message::PairRequest => {
                         if let Ok(_guard) = pairing.try_lock() {
-                            if io::stdin().is_terminal() {
-                                tracing::info!("Pairing requested by {peer_addr}");
-                                pair_server(&mut stream, &state, confirm).await?;
-                                tracing::info!("Client paired: {peer_addr}");
-                                return Ok(());
-                            }
+                            let label = peer_addr.ip().to_string();
+                            pair_server(&mut stream, &state, Some(&label), |code| {
+                                approve(code, peer_addr)
+                            })
+                            .await?;
+                            return Ok(());
                         }
                         within(
                             tls::HANDSHAKE_TIMEOUT,

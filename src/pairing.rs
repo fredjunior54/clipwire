@@ -2,11 +2,7 @@ use crate::protocol::{read_control, write_message, Message};
 use crate::state::{Pairing, State};
 use crate::tls;
 use ring::rand::{SecureRandom, SystemRandom};
-use rustix::event::{poll, PollFd, PollFlags, Timespec};
-use rustix::termios::{tcflush, QueueSelector};
 use std::future::Future;
-use std::io::{self, IsTerminal, Write};
-use std::net::IpAddr;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::{client, server};
@@ -14,20 +10,18 @@ use tokio_rustls::{client, server};
 const LABEL: &[u8] = b"EXPORTER-Clipwire-Pairing-v1";
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(100);
 
-pub async fn run(server: &str, state: &State) -> Result<(), String> {
-    if !io::stdin().is_terminal() {
-        return Err("Run `clipwire pair` in an interactive terminal.".into());
-    }
-    let address = address(server)?;
+pub async fn run<F, Fut>(address: String, state: &State, approve: F) -> Result<Pairing, String>
+where
+    F: FnOnce(u32) -> Fut,
+    Fut: Future<Output = Result<bool, String>>,
+{
     let stream = tls::dial(&address, None).await?;
-    let paired = within(PAIRING_TIMEOUT, pair_client(stream, address, confirm)).await?;
+    let paired = within(PAIRING_TIMEOUT, pair_client(stream, address, approve)).await?;
     state.save_pairing(&paired)?;
-    println!(
-        "Paired with {}. Run `clipwire connect` to sync.",
-        paired.address
-    );
-    Ok(())
+    Ok(paired)
 }
+
+pub const REJECTED: &str = "Pairing was rejected. Remove the saved pairing and pair again.";
 
 pub async fn connect(pairing: &Pairing) -> Result<client::TlsStream<TcpStream>, String> {
     let mut stream = tls::dial(&pairing.address, Some(&pairing.certificate)).await?;
@@ -35,7 +29,8 @@ pub async fn connect(pairing: &Pairing) -> Result<client::TlsStream<TcpStream>, 
         write_message(&mut stream, &Message::Authenticate(pairing.token)).await?;
         match read_control(&mut stream).await? {
             Message::Authenticated => Ok(()),
-            _ => Err("Pairing not accepted. Run `clipwire pair <server>` again.".into()),
+            Message::Rejected => Err(REJECTED.into()),
+            _ => Err("Unexpected authentication response.".into()),
         }
     })
     .await?;
@@ -82,6 +77,7 @@ where
 pub async fn pair_server<F, Fut>(
     stream: &mut server::TlsStream<TcpStream>,
     state: &State,
+    label: Option<&str>,
     approve: F,
 ) -> Result<(), String>
 where
@@ -106,41 +102,10 @@ where
         SystemRandom::new()
             .fill(&mut token)
             .map_err(|_| "Cannot generate a pairing credential.")?;
-        state.allow(&token)?;
+        state.allow(&token, label)?;
         write_message(stream, &Message::Paired(token)).await
     })
     .await
-}
-
-pub async fn confirm(code: u32) -> Result<bool, String> {
-    tokio::task::spawn_blocking(move || {
-        let stdin = io::stdin();
-        if !stdin.is_terminal() {
-            return Ok(false);
-        }
-        tcflush(&stdin, QueueSelector::IFlush).map_err(|e| e.to_string())?;
-        print!(
-            "Pairing code: {code:08}\nIf the other terminal shows the same code, type yes [y/N]: "
-        );
-        io::stdout().flush().map_err(|e| e.to_string())?;
-        let ready = poll(
-            &mut [PollFd::new(&stdin, PollFlags::IN)],
-            Some(&Timespec {
-                tv_sec: 90,
-                tv_nsec: 0,
-            }),
-        )
-        .map_err(|e| e.to_string())?;
-        if ready == 0 {
-            println!("\nPairing confirmation expired.");
-            return Ok(false);
-        }
-        let mut answer = String::new();
-        stdin.read_line(&mut answer).map_err(|e| e.to_string())?;
-        Ok(matches!(answer.trim(), "yes" | "y"))
-    })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
 pub async fn within<T>(
@@ -154,19 +119,6 @@ pub async fn within<T>(
 
 fn display_code(bytes: [u8; 8]) -> u32 {
     (u64::from_be_bytes(bytes) % 100_000_000) as u32
-}
-
-fn address(server: &str) -> Result<String, String> {
-    if server.trim().is_empty() {
-        return Err("Supply a server as HOST or HOST:PORT.".into());
-    }
-    if let Ok(ip) = server.parse::<IpAddr>() {
-        return Ok(std::net::SocketAddr::new(ip, 8484).to_string());
-    }
-    if server.starts_with('[') && server.ends_with(']') || !server.contains(':') {
-        return Ok(format!("{server}:8484"));
-    }
-    Ok(server.to_owned())
 }
 
 #[cfg(test)]
@@ -209,7 +161,7 @@ mod tests {
                 read_control(&mut stream).await.unwrap(),
                 Message::PairRequest
             ));
-            pair_server(&mut stream, &server_state, |code| async move {
+            pair_server(&mut stream, &server_state, None, |code| async move {
                 tx.send(code).unwrap();
                 Ok(true)
             })
@@ -233,8 +185,10 @@ mod tests {
             listener,
             State::at(server_path).unwrap(),
             clipboard.clone(),
+            |_, _| async { Ok(false) },
+            std::future::pending(),
         ));
-        let mut stored = State::at(client_path).unwrap().pairing().unwrap();
+        let mut stored = State::at(client_path).unwrap().pairing().unwrap().unwrap();
 
         // A fresh, unpaired connection cannot submit text or receive broadcasts.
         let mut stranger = tls::dial(&address, Some(&stored.certificate))
@@ -354,7 +308,7 @@ mod tests {
                     Message::PairRequest
                 ));
                 assert!(
-                    pair_server(&mut stream, &state, |_| async { Ok(server_approves) })
+                    pair_server(&mut stream, &state, None, |_| async { Ok(server_approves) })
                         .await
                         .is_err()
                 );

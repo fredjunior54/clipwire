@@ -18,4 +18,4 @@ fi
 sleep 10
 
 # Execute clipwire safely with quotes
-exec "${CLIPWIRE}" connect
+exec "${CLIPWIRE}"

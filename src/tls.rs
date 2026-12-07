@@ -12,6 +12,7 @@ use tokio_rustls::rustls::{
 use tokio_rustls::{client, TlsAcceptor, TlsConnector};
 
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const PIN_MISMATCH: &str = "The server certificate differs from the saved pairing.";
 const ALPN: &[u8] = b"clipwire/1";
 
 pub fn acceptor(identity: Identity) -> Result<TlsAcceptor, String> {
@@ -55,7 +56,13 @@ pub async fn dial(
         TlsConnector::from(Arc::new(config))
             .connect(name, socket)
             .await
-            .map_err(|e| format!("TLS handshake failed: {e}"))
+            .map_err(|e| {
+                if matches!(e.get_ref().and_then(|source| source.downcast_ref::<Error>()), Some(Error::General(message)) if message == PIN_MISMATCH) {
+                    PIN_MISMATCH.to_owned()
+                } else {
+                    format!("TLS handshake failed: {e}")
+                }
+            })
     })
     .await
     .map_err(|_| "Connection timed out.")??;
@@ -88,9 +95,7 @@ impl ServerCertVerifier for ServerVerifier {
     ) -> Result<ServerCertVerified, Error> {
         // Only `pair` can use an unpinned certificate. No clipboard or saved token is sent on it.
         if self.pin.as_deref().is_some_and(|pin| pin != cert.as_ref()) {
-            return Err(Error::General(
-                "The server certificate differs from the saved pairing.".into(),
-            ));
+            return Err(Error::General(PIN_MISMATCH.into()));
         }
         Ok(ServerCertVerified::assertion())
     }
