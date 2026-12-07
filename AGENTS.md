@@ -5,6 +5,15 @@
 - ClipWire is a Rust/egui desktop app that syncs plain-text clipboards over TLS. `src/desktop.rs` handles role selection, pairing dialogs, and the tray; `src/protocol.rs` defines the wire format; `src/clipboard/` contains the Wayland and X11 backends.
 - Keep the README in American English and aligned with actual behavior. Keep the TLS and pairing requirements explicit. Never add a plaintext fallback.
 
+## Desktop UI
+
+- Use Rust with `eframe`/`egui`. Follow the LocalBell desktop client as the visual and interaction reference (`/home/antrax/Dev/localbell/server/src/ui.rs` when available). Reuse the ClipWire theme and widgets in `src/desktop/style.rs` instead of setting styles per screen.
+- Use **Catppuccin Mocha** and an opaque window: Base for the background, Mantle for panels, Surface for controls, and Text/Subtext for labels. Use Mauve for section headings, their icons, and selection; Green for positive status and the comparison code; and Red only for errors and destructive actions.
+- Use the bundled **CaskaydiaCove Nerd Font** for text and **Symbols Nerd Font** for UI icons from `assets/fonts/`. Keep visible text labels for controls; do not substitute emoji for UI icons. Use `assets/icon.png` for the window and system tray. Preserve the font notices when updating the assets.
+- Use **14 egui points** for body text, fields, and buttons; **16** for section/dialog titles and their icons; **24** for the wordmark; and **28** for the pairing code. Use the shared spacing: 8 points between items, 16 between sections and inside cards, 20 at the window edges, and an 8-point card radius. Group related controls in panels, not stacks of separators. Keep UI copy in American English.
+- Use one labeled, keyboard-accessible **Client / Server switch** for device mode, not two role buttons. On first launch, use one **Continue** action; afterward, keep the same switch visible and disable it while a session is active. Use a modal with **Yes / No** for pairing; closing it declines the request. Keep network work off the egui thread.
+- Before shipping UI changes, check the normal and narrow layouts, keyboard navigation, first launch, configured states, and any changed dialogs. Prefer a nested Wayland compositor with an isolated D-Bus session, temporary `XDG_CONFIG_HOME`, and loopback endpoints for testing. Do not touch real clipboard contents, tray state, or saved pairings during isolated tests.
+
 ## End-of-Iteration Releases
 
 At the end of every Pi iteration that changes tracked project files or adds project files, including documentation, publish one release on `origin/main`. Do not release read-only iterations.
