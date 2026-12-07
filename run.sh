@@ -18,4 +18,4 @@ fi
 sleep 10
 
 # Execute clipwire safely with quotes
-"${CLIPWIRE}" --join 192.168.1.26
+exec "${CLIPWIRE}" connect

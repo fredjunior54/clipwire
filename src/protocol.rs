@@ -1,9 +1,16 @@
+use crate::state::Token;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub enum Message {
-    Hello { peer_id: String },
+    PairRequest,
+    PairReady,
+    PairConfirm,
+    Paired(Token),
+    Authenticate(Token),
+    Authenticated,
+    Rejected,
     ClipboardUpdate { content: String },
 }
 
@@ -13,6 +20,9 @@ pub const MAX_MESSAGE_SIZE: u32 = 16 * 1024 * 1024;
 /// Serializes `msg` into a length-prefixed frame: `[u32 big-endian length][bincode payload]`.
 pub fn encode_message(msg: &Message) -> Result<Vec<u8>, String> {
     let payload = bincode::serialize(msg).map_err(|e| e.to_string())?;
+    if payload.len() > MAX_MESSAGE_SIZE as usize {
+        return Err("Message exceeds the 16 MiB limit.".into());
+    }
     let len = payload.len() as u32;
 
     let mut frame = Vec::with_capacity(4 + payload.len());
@@ -31,7 +41,11 @@ where
     writer
         .write_all(&frame)
         .await
-        .map_err(|e| format!("Failed to write message: {}", e))
+        .map_err(|e| format!("Failed to write message: {e}"))?;
+    writer
+        .flush()
+        .await
+        .map_err(|e| format!("Failed to flush message: {e}"))
 }
 
 /// Reads exactly one framed message. Returns an error on EOF or malformed input.
@@ -39,6 +53,14 @@ pub async fn read_message<R>(reader: &mut R) -> Result<Message, String>
 where
     R: AsyncRead + Unpin,
 {
+    read_frame(reader, MAX_MESSAGE_SIZE).await
+}
+
+pub async fn read_control<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Message, String> {
+    read_frame(reader, 128).await
+}
+
+async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R, limit: u32) -> Result<Message, String> {
     let mut len_buf = [0u8; 4];
     reader
         .read_exact(&mut len_buf)
@@ -46,7 +68,7 @@ where
         .map_err(|e| format!("Failed to read message length: {}", e))?;
 
     let len = u32::from_be_bytes(len_buf);
-    if len == 0 || len > MAX_MESSAGE_SIZE {
+    if len == 0 || len > limit {
         return Err(format!("Invalid message length: {}", len));
     }
 

@@ -1,25 +1,27 @@
-use clap::Parser;
+use clap::{Parser, Subcommand};
+use std::net::SocketAddr;
 
-#[derive(Parser, Debug)]
+#[derive(Parser)]
 #[command(
     name = "clipwire",
     about = "Sync clipboard across machines via TCP/IP",
     version = concat!("version ", env!("CARGO_PKG_VERSION"))
 )]
 pub struct Cli {
-    /// Run in server mode
-    #[arg(long)]
-    pub server: bool,
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
 
-    /// Bind address (server mode)
-    #[arg(long, default_value = "0.0.0.0")]
-    pub bind: String,
-
-    /// Port number
-    #[arg(long, default_value = "8484")]
-    pub port: u16,
-
-    /// Join a server (client mode)
-    #[arg(long)]
-    pub join: Option<String>,
+#[derive(Subcommand)]
+pub enum Command {
+    /// Listen for paired clients and interactive pairing requests
+    Serve {
+        /// IP address and port to listen on
+        #[arg(long, default_value = "0.0.0.0:8484")]
+        listen: SocketAddr,
+    },
+    /// Pair with a server at HOST or HOST:PORT
+    Pair { server: String },
+    /// Sync with the saved server
+    Connect,
 }
