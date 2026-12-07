@@ -247,11 +247,24 @@ pub fn run() -> Result<(), String> {
     }
     let mut app = app.borrow_mut();
     app.stop_job();
-    if let Some(job) = app.job.take() {
+    let stopped = app.job.take().is_none_or(|job| {
         runtime.block_on(async {
-            let _ = tokio::time::timeout(Duration::from_secs(2), job.handle).await;
-        });
-    }
+            tokio::time::timeout(Duration::from_secs(2), job.handle)
+                .await
+                .is_ok()
+        })
+    });
+    let has_cleanup = app.cleanup.is_some();
+    let result = if has_cleanup && stopped {
+        app.finish_cleanup();
+        result.and(app.error.take().map_or(Ok(()), Err))
+    } else if has_cleanup {
+        result.and(Err(
+            "The session did not stop in time to complete the reset.".into(),
+        ))
+    } else {
+        result
+    };
     drop(_instance);
     runtime.shutdown_timeout(Duration::from_secs(2));
     result
@@ -319,6 +332,11 @@ impl eframe::App for WindowView {
     }
 }
 
+enum Cleanup {
+    Forget,
+    Reset(Role),
+}
+
 struct App {
     runtime: Handle,
     state: State,
@@ -335,7 +353,8 @@ struct App {
     job: Option<Job>,
     approval: Option<Approval>,
     waiting: bool,
-    forgetting: bool,
+    cleanup: Option<Cleanup>,
+    reset_dialog: bool,
     status: String,
     error: Option<String>,
 }
@@ -349,7 +368,7 @@ impl App {
         let mut app = Self {
             runtime,
             state,
-            role: settings.as_ref().map(|s| s.role),
+            role: settings.as_ref().and_then(|s| s.role),
             first_server: false,
             listen_ip: listen.ip(),
             listen_port: listen.port().to_string(),
@@ -365,7 +384,8 @@ impl App {
             job: None,
             approval: None,
             waiting: false,
-            forgetting: false,
+            cleanup: None,
+            reset_dialog: false,
             status: String::new(),
             error: None,
         };
@@ -394,7 +414,7 @@ impl App {
 
     fn preferences(&self, role: Role, listen: SocketAddr) -> DesktopSettings {
         DesktopSettings {
-            role,
+            role: Some(role),
             listen,
             client_host: self.host.trim().into(),
             client_port: parse_port(&self.client_port).unwrap_or(DEFAULT_PORT),
@@ -521,6 +541,41 @@ impl App {
         }
     }
 
+    fn request_cleanup(&mut self, cleanup: Cleanup) {
+        self.cleanup = Some(cleanup);
+        self.error = None;
+        if self.job.is_some() {
+            self.stop_job();
+        } else {
+            self.finish_cleanup();
+        }
+    }
+
+    fn finish_cleanup(&mut self) {
+        match self.cleanup.take() {
+            Some(Cleanup::Forget) => self.forget(),
+            Some(Cleanup::Reset(role)) => {
+                let settings = self.preferences(role, self.listen_preferences());
+                match self.state.reset(role, settings) {
+                    Ok(settings) => {
+                        self.role = None;
+                        self.first_server = false;
+                        self.listen_ip = settings.listen.ip();
+                        self.listen_port = settings.listen.port().to_string();
+                        self.host = settings.client_host;
+                        self.client_port = settings.client_port.to_string();
+                        self.paired = None;
+                        self.clients.clear();
+                        self.status = "Reset complete. Choose a device mode to continue.".into();
+                        self.error = None;
+                    }
+                    Err(error) => self.error = Some(format!("Reset failed: {error}")),
+                }
+            }
+            None => (),
+        }
+    }
+
     fn refresh_clients(&mut self) {
         match self.state.paired_clients() {
             Ok(clients) => self.clients = clients,
@@ -594,10 +649,7 @@ impl App {
                     _ => "Not paired",
                 }
                 .into();
-                if self.forgetting {
-                    self.forgetting = false;
-                    self.forget();
-                }
+                self.finish_cleanup();
             }
         }
         if self
@@ -630,7 +682,27 @@ impl App {
             .frame(egui::Frame::new().fill(BASE).inner_margin(20))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    style::wordmark(ui);
+                    ui.horizontal(|ui| {
+                        style::wordmark(ui);
+                        if self.role.is_some() {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if style::action(
+                                        ui,
+                                        '\u{f014}',
+                                        "Reset",
+                                        self.cleanup.is_none(),
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.reset_dialog = true;
+                                    }
+                                },
+                            );
+                        }
+                    });
                     ui.add_space(GAP);
                     self.mode_ui(ui);
                     if let Some(role) = self.role {
@@ -642,8 +714,12 @@ impl App {
                     }
                 });
             });
-        self.pairing_dialog(ui.ctx());
-        self.revoke_dialog(ui.ctx());
+        if self.reset_dialog {
+            self.show_reset_dialog(ui.ctx());
+        } else {
+            self.pairing_dialog(ui.ctx());
+            self.revoke_dialog(ui.ctx());
+        }
     }
 }
 
@@ -713,7 +789,7 @@ impl App {
                 Some(job) => ("Stop Server", '\u{f04d}', job.stop.is_some()),
                 None => ("Start Server", '\u{f04b}', true),
             };
-            if style::action(ui, icon, label, enabled).clicked() {
+            if style::action(ui, icon, label, enabled, false).clicked() {
                 if self.job.is_some() {
                     self.stop_job();
                 } else {
@@ -755,15 +831,10 @@ impl App {
                 self.load_client();
             }
             if ui
-                .add_enabled(!self.forgetting, egui::Button::new("Remove Pairing"))
+                .add_enabled(self.cleanup.is_none(), egui::Button::new("Remove Pairing"))
                 .clicked()
             {
-                if self.job.is_some() {
-                    self.forgetting = true;
-                    self.stop_job();
-                } else {
-                    self.forget();
-                }
+                self.request_cleanup(Cleanup::Forget);
             }
         } else {
             ui.add_enabled_ui(self.job.is_none(), |ui| {
@@ -786,6 +857,41 @@ impl App {
             && ui.button("Disconnect").clicked()
         {
             self.stop_job();
+        }
+    }
+
+    fn show_reset_dialog(&mut self, ctx: &egui::Context) {
+        let Some(role) = self.role else {
+            return;
+        };
+        let (title, warning) = match role {
+            Role::Server => ("Reset Server", "This stops the server and deletes its identity, settings, and all paired clients. Every client must pair again. Client-mode data on this device is kept."),
+            Role::Client => ("Reset Client", "This disconnects the client and deletes its saved server and client settings. It does not revoke access on the server. Server-mode data on this device is kept."),
+        };
+        let modal = egui::Modal::new(egui::Id::new("reset-device-mode")).show(ctx, |ui| {
+            ui.set_max_width((ctx.content_rect().width() - 64.0).clamp(220.0, 340.0));
+            section(ui, '\u{f014}', title);
+            ui.add(egui::Label::new(warning).wrap());
+            ui.label("ClipWire will return to the device mode screen. This cannot be undone.");
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    Some(false)
+                } else if style::action(ui, '\u{f014}', "Reset", true, true).clicked() {
+                    Some(true)
+                } else {
+                    None
+                }
+            })
+            .inner
+        });
+        if let Some(confirmed) = modal
+            .inner
+            .or_else(|| modal.should_close().then_some(false))
+        {
+            self.reset_dialog = false;
+            if confirmed {
+                self.request_cleanup(Cleanup::Reset(role));
+            }
         }
     }
 

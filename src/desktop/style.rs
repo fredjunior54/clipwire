@@ -158,17 +158,27 @@ pub(super) fn mode_label(ui: &mut egui::Ui, name: &str, selected: bool) {
     ui.label(RichText::new(name).color(if selected { MAUVE } else { MUTED }));
 }
 
-pub(super) fn action(ui: &mut egui::Ui, icon: char, label: &str, enabled: bool) -> egui::Response {
+pub(super) fn action(
+    ui: &mut egui::Ui,
+    icon: char,
+    label: &str,
+    enabled: bool,
+    destructive: bool,
+) -> egui::Response {
+    let accent = if destructive { RED } else { MAUVE };
     let mut text = egui::text::LayoutJob::default();
     text.append(
         &icon.to_string(),
         0.0,
-        egui::TextFormat::simple(egui::FontId::new(14.0, symbols()), MAUVE),
+        egui::TextFormat::simple(egui::FontId::new(14.0, symbols()), accent),
     );
     text.append(
         label,
         8.0,
-        egui::TextFormat::simple(egui::FontId::proportional(14.0), TEXT),
+        egui::TextFormat::simple(
+            egui::FontId::proportional(14.0),
+            if destructive { RED } else { TEXT },
+        ),
     );
     ui.add_enabled(
         enabled,

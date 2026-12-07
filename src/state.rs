@@ -3,6 +3,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::env;
 use std::fs::{self, DirBuilder};
 use std::io::{self, Write};
+use std::net::SocketAddr;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
@@ -32,7 +33,7 @@ pub enum Role {
 
 #[derive(Deserialize, Serialize)]
 pub struct DesktopSettings {
-    pub role: Role,
+    pub role: Option<Role>,
     pub listen: std::net::SocketAddr,
     #[serde(default)]
     pub client_host: String,
@@ -120,7 +121,7 @@ impl State {
             .and_then(|pairing| pairing.address.rsplit_once(':'))
             .unwrap_or(("", ""));
         let settings = DesktopSettings {
-            role: legacy.role,
+            role: Some(legacy.role),
             listen: legacy.listen,
             client_host: host.trim_matches(['[', ']']).into(),
             client_port: port.parse().unwrap_or(DEFAULT_PORT),
@@ -138,16 +139,42 @@ impl State {
             .map_err(|e| format!("Save desktop settings: {e}"))
     }
 
+    pub fn reset(
+        &self,
+        role: Role,
+        mut settings: DesktopSettings,
+    ) -> Result<DesktopSettings, String> {
+        match role {
+            Role::Server => {
+                let clients = self.0.join("paired-clients");
+                if let Err(error) = fs::remove_dir_all(&clients) {
+                    if error.kind() != io::ErrorKind::NotFound {
+                        return Err(format!("Remove paired clients: {error}"));
+                    }
+                }
+                remove_file(&self.0.join("server-identity"))
+                    .map_err(|e| format!("Remove server identity: {e}"))?;
+                settings.listen = SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT));
+            }
+            Role::Client => {
+                self.forget_server()?;
+                settings.client_host.clear();
+                settings.client_port = DEFAULT_PORT;
+            }
+        }
+        settings.role = None;
+        self.save_desktop_settings(&settings)?;
+        remove_file(&self.0.join("desktop-settings"))
+            .map_err(|e| format!("Remove legacy settings: {e}"))?;
+        Ok(settings)
+    }
+
     pub fn pairing(&self) -> Result<Option<Pairing>, String> {
         load(&self.0.join("paired-server"))
     }
 
     pub fn forget_server(&self) -> Result<(), String> {
-        match fs::remove_file(self.0.join("paired-server")) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("Remove saved pairing: {e}")),
-        }
+        remove_file(&self.0.join("paired-server")).map_err(|e| format!("Remove saved pairing: {e}"))
     }
 
     pub fn save_pairing(&self, pairing: &Pairing) -> Result<(), String> {
@@ -209,6 +236,13 @@ impl State {
             .join("paired-clients")
             .join(token_id(token))
             .is_file()
+    }
+}
+
+fn remove_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
@@ -301,7 +335,7 @@ mod tests {
         let original_pairing = fs::read(&paired_path).unwrap();
 
         let settings = state.desktop_settings().unwrap().unwrap();
-        assert!(matches!(settings.role, Role::Client));
+        assert!(matches!(settings.role, Some(Role::Client)));
         assert_eq!(settings.listen, legacy.listen);
         assert_eq!(settings.client_host, "::1");
         assert_eq!(settings.client_port, 9000);
@@ -316,13 +350,69 @@ mod tests {
     }
 
     #[test]
+    fn reset_clears_only_the_selected_role_and_restores_defaults() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = State::at(directory.path().to_owned()).unwrap();
+        let server_path = directory.path().join("server-identity");
+        let original_identity = state.identity().unwrap().certificate;
+        let listen = "127.0.0.1:9000".parse().unwrap();
+        let token = [2; 32];
+        state.allow(&token, Some("127.0.0.1")).unwrap();
+        let pairing = Pairing {
+            address: "example.test:9001".into(),
+            certificate: vec![3],
+            token: [4; 32],
+        };
+        state.save_pairing(&pairing).unwrap();
+        let settings = DesktopSettings {
+            role: Some(Role::Client),
+            listen,
+            client_host: "example.test".into(),
+            client_port: 9001,
+        };
+        let _lock = state.instance_lock().unwrap();
+        fs::write(directory.path().join("unrelated"), "keep").unwrap();
+
+        let after_client_reset = state.reset(Role::Client, settings).unwrap();
+        assert!(after_client_reset.role.is_none());
+        assert_eq!(after_client_reset.listen, listen);
+        assert_eq!(after_client_reset.client_host, "");
+        assert_eq!(after_client_reset.client_port, DEFAULT_PORT);
+        assert!(state.pairing().unwrap().is_none());
+        assert!(state.allows(&token));
+        assert_eq!(state.identity().unwrap().certificate, original_identity);
+
+        state.save_pairing(&pairing).unwrap();
+        let settings = DesktopSettings {
+            role: Some(Role::Server),
+            listen,
+            client_host: "example.test".into(),
+            client_port: 9001,
+        };
+        state.reset(Role::Server, settings).unwrap();
+        let after_restart = state.desktop_settings().unwrap().unwrap();
+        assert!(after_restart.role.is_none());
+        assert_eq!(
+            after_restart.listen,
+            SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT))
+        );
+        assert_eq!(after_restart.client_host, "example.test");
+        assert_eq!(after_restart.client_port, 9001);
+        assert!(!state.allows(&token));
+        assert!(!server_path.exists());
+        assert_eq!(state.pairing().unwrap().unwrap().token, pairing.token);
+        assert!(directory.path().join("instance.lock").exists());
+        assert!(directory.path().join("unrelated").exists());
+    }
+
+    #[test]
     fn desktop_preferences_and_local_pairing_are_independent() {
         let directory = tempfile::tempdir().unwrap();
         let state = State::at(directory.path().to_owned()).unwrap();
         let listen = "127.0.0.1:8484".parse().unwrap();
         state
             .save_desktop_settings(&DesktopSettings {
-                role: Role::Client,
+                role: Some(Role::Client),
                 listen,
                 client_host: "my-server".into(),
                 client_port: 9000,
@@ -339,7 +429,7 @@ mod tests {
         state.forget_server().unwrap();
         assert!(state.pairing().unwrap().is_none());
         let settings = state.desktop_settings().unwrap().unwrap();
-        assert!(matches!(settings.role, Role::Client));
+        assert!(matches!(settings.role, Some(Role::Client)));
         assert_eq!(settings.listen, listen);
     }
 }
