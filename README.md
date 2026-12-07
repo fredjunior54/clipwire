@@ -2,7 +2,7 @@
   <img src="assets/logo.png" alt="ClipWire logo" width="220">
 </p>
 <h1 align="center">ClipWire</h1>
-<p align="center"><strong>V0.1.14</strong></p>
+<p align="center"><strong>V0.1.15</strong></p>
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Linux-333333" alt="Platform: Linux">
   <img src="https://img.shields.io/badge/transport-TLS%201.3-006B54" alt="Transport: TLS 1.3">
@@ -47,7 +47,9 @@ Run `clipwire`. On first launch, use the **Device Mode** switch to choose **Clie
 then select **Continue**.
 
 1. On the **server**, choose a local listen address and port, then select **Start Server**.
-   Select the **Tailscale** address to listen only there. The default port is **8484**.
+   Select the **Tailscale** address to listen only there. The default port is **8484**. The same
+   button becomes **Stop Server** while the server is running. The status bar shows the listen
+   address, connection status, and errors such as a port already in use.
 2. On the **client**, enter the server's IP address or hostname and port, then select **Pair**.
 3. Compare the **eight-digit code** shown in both windows. Select **Yes** on both devices only if the
    codes match. The client saves the pairing and begins syncing automatically.
@@ -65,7 +67,7 @@ closing the window exits the app.
 Use `clipwire --help` for the available options and `clipwire --version` (or `-V`) for the version:
 
 ```text
-clipwire version 0.1.14
+clipwire version 0.1.15
 ```
 
 ### 🧰 Helper Script
@@ -81,8 +83,13 @@ saved settings. This can be useful when starting ClipWire with your graphical se
 
 - **Listen address:** The default is all IPv4 interfaces (`0.0.0.0`). Choose a specific interface to
   restrict where the server listens. Both port fields start at `8484`.
-- **Saved state:** Desktop preferences, the server identity, and pairings are stored in
-  `$XDG_CONFIG_HOME/clipwire` (defaults to `~/.config/clipwire`). Each client saves one server.
+- **Editable preferences:** `~/.config/clipwire/settings.json` (or
+  `$XDG_CONFIG_HOME/clipwire/settings.json`) holds the device mode (`role`), server listen address
+  and port (`listen`), and client pairing form defaults (`client_host` and `client_port`). Edit it
+  with ClipWire closed. Existing `desktop-settings` preferences are migrated on first launch.
+- **Private state:** The server's identity and pairing credentials stay in separate binary files.
+  Editing `client_host` or `client_port` does not redirect an existing pairing. To change the
+  paired server, remove the pairing and pair again.
 - **Remove Pairing:** Use this on the client to disconnect and forget the server locally. It does
   not revoke the client's authorization on the server.
 - **Revoke a client:** Stop the server, open **Paired Clients**, and revoke the matching client ID.

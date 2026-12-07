@@ -24,15 +24,30 @@ pub struct Pairing {
 pub const DEFAULT_PORT: u16 = 8484;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Role {
     Server,
     Client,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct DesktopSettings {
     pub role: Role,
     pub listen: std::net::SocketAddr,
+    #[serde(default)]
+    pub client_host: String,
+    #[serde(default = "default_port")]
+    pub client_port: u16,
+}
+
+fn default_port() -> u16 {
+    DEFAULT_PORT
+}
+
+#[derive(Deserialize, Serialize)]
+struct LegacySettings {
+    role: Role,
+    listen: std::net::SocketAddr,
 }
 
 #[derive(Clone)]
@@ -86,12 +101,39 @@ impl State {
     }
 
     pub fn desktop_settings(&self) -> Result<Option<DesktopSettings>, String> {
-        load(&self.0.join("desktop-settings"))
+        let path = self.0.join("settings.json");
+        match fs::read(&path) {
+            Ok(bytes) => {
+                return serde_json::from_slice(&bytes)
+                    .map(Some)
+                    .map_err(|e| format!("Invalid {}: {e}", path.display()))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(format!("Cannot read {}: {e}", path.display())),
+        }
+        let Some(legacy) = load::<LegacySettings>(&self.0.join("desktop-settings"))? else {
+            return Ok(None);
+        };
+        let pairing = self.pairing()?;
+        let (host, port) = pairing
+            .as_ref()
+            .and_then(|pairing| pairing.address.rsplit_once(':'))
+            .unwrap_or(("", ""));
+        let settings = DesktopSettings {
+            role: legacy.role,
+            listen: legacy.listen,
+            client_host: host.trim_matches(['[', ']']).into(),
+            client_port: port.parse().unwrap_or(DEFAULT_PORT),
+        };
+        self.save_desktop_settings(&settings)?;
+        Ok(Some(settings))
     }
 
-    pub fn save_desktop_settings(&self, settings: DesktopSettings) -> Result<(), String> {
-        staged(&self.0, &settings)?
-            .persist(self.0.join("desktop-settings"))
+    pub fn save_desktop_settings(&self, settings: &DesktopSettings) -> Result<(), String> {
+        let mut bytes = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
+        bytes.push(b'\n');
+        staged_bytes(&self.0, &bytes)?
+            .persist(self.0.join("settings.json"))
             .map(|_| ())
             .map_err(|e| format!("Save desktop settings: {e}"))
     }
@@ -197,8 +239,12 @@ fn load<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
 
 fn staged<T: Serialize>(directory: &Path, value: &T) -> Result<tempfile::NamedTempFile, String> {
     let bytes = bincode::serialize(value).map_err(|e| e.to_string())?;
+    staged_bytes(directory, &bytes)
+}
+
+fn staged_bytes(directory: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
     let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
-    file.write_all(&bytes).map_err(|e| e.to_string())?;
+    file.write_all(bytes).map_err(|e| e.to_string())?;
     Ok(file)
 }
 
@@ -233,14 +279,53 @@ mod tests {
     }
 
     #[test]
+    fn migrates_only_plain_preferences_from_the_legacy_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = State::at(directory.path().to_owned()).unwrap();
+        let legacy = LegacySettings {
+            role: Role::Client,
+            listen: "127.0.0.1:8484".parse().unwrap(),
+        };
+        fs::write(
+            directory.path().join("desktop-settings"),
+            bincode::serialize(&legacy).unwrap(),
+        )
+        .unwrap();
+        let pairing = Pairing {
+            address: "[::1]:9000".into(),
+            certificate: vec![3],
+            token: [4; 32],
+        };
+        state.save_pairing(&pairing).unwrap();
+        let paired_path = directory.path().join("paired-server");
+        let original_pairing = fs::read(&paired_path).unwrap();
+
+        let settings = state.desktop_settings().unwrap().unwrap();
+        assert!(matches!(settings.role, Role::Client));
+        assert_eq!(settings.listen, legacy.listen);
+        assert_eq!(settings.client_host, "::1");
+        assert_eq!(settings.client_port, 9000);
+        let json: serde_json::Value =
+            serde_json::from_slice(&fs::read(directory.path().join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"role": "client", "listen": "127.0.0.1:8484", "client_host": "::1", "client_port": 9000})
+        );
+        assert_eq!(fs::read(&paired_path).unwrap(), original_pairing);
+    }
+
+    #[test]
     fn desktop_preferences_and_local_pairing_are_independent() {
         let directory = tempfile::tempdir().unwrap();
         let state = State::at(directory.path().to_owned()).unwrap();
         let listen = "127.0.0.1:8484".parse().unwrap();
         state
-            .save_desktop_settings(DesktopSettings {
+            .save_desktop_settings(&DesktopSettings {
                 role: Role::Client,
                 listen,
+                client_host: "my-server".into(),
+                client_port: 9000,
             })
             .unwrap();
         let pair = Pairing {

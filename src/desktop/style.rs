@@ -1,7 +1,7 @@
 use eframe::egui::{self, Color32, FontFamily, RichText, Stroke};
 
 pub(super) const BASE: Color32 = Color32::from_rgb(30, 30, 46);
-const MANTLE: Color32 = Color32::from_rgb(24, 24, 37);
+pub(super) const MANTLE: Color32 = Color32::from_rgb(24, 24, 37);
 const SURFACE: Color32 = Color32::from_rgb(49, 50, 68);
 const OVERLAY: Color32 = Color32::from_rgb(108, 112, 134);
 const TEXT: Color32 = Color32::from_rgb(205, 214, 244);
@@ -156,4 +156,30 @@ pub(super) fn mode_switch(ui: &mut egui::Ui, server: &mut bool) -> egui::Respons
 
 pub(super) fn mode_label(ui: &mut egui::Ui, name: &str, selected: bool) {
     ui.label(RichText::new(name).color(if selected { MAUVE } else { MUTED }));
+}
+
+pub(super) fn action(ui: &mut egui::Ui, icon: char, label: &str, enabled: bool) -> egui::Response {
+    let mut text = egui::text::LayoutJob::default();
+    text.append(
+        &icon.to_string(),
+        0.0,
+        egui::TextFormat::simple(egui::FontId::new(14.0, symbols()), MAUVE),
+    );
+    text.append(
+        label,
+        8.0,
+        egui::TextFormat::simple(egui::FontId::proportional(14.0), TEXT),
+    );
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(text).min_size(egui::vec2(0.0, 32.0)),
+    )
+}
+
+pub(super) fn status(ui: &mut egui::Ui, text: &str, error: bool) {
+    ui.horizontal_top(|ui| {
+        let color = if error { RED } else { MAUVE };
+        ui.label(RichText::new("\u{f080}").family(symbols()).color(color));
+        ui.add(egui::Label::new(RichText::new(text).color(if error { RED } else { TEXT })).wrap());
+    });
 }

@@ -342,20 +342,23 @@ struct App {
 
 impl App {
     fn new(runtime: Handle, state: State, settings: Option<DesktopSettings>) -> Self {
-        let listen = settings.map_or_else(
+        let listen = settings.as_ref().map_or_else(
             || SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT)),
             |s| s.listen,
         );
         let mut app = Self {
             runtime,
             state,
-            role: settings.map(|s| s.role),
+            role: settings.as_ref().map(|s| s.role),
             first_server: false,
             listen_ip: listen.ip(),
             listen_port: listen.port().to_string(),
             addresses: listen_addresses(),
-            host: String::new(),
-            client_port: DEFAULT_PORT.to_string(),
+            client_port: settings
+                .as_ref()
+                .map_or(DEFAULT_PORT, |s| s.client_port)
+                .to_string(),
+            host: settings.map_or_else(String::new, |s| s.client_host),
             paired: None,
             clients: Vec::new(),
             revoke: None,
@@ -389,6 +392,22 @@ impl App {
         });
     }
 
+    fn preferences(&self, role: Role, listen: SocketAddr) -> DesktopSettings {
+        DesktopSettings {
+            role,
+            listen,
+            client_host: self.host.trim().into(),
+            client_port: parse_port(&self.client_port).unwrap_or(DEFAULT_PORT),
+        }
+    }
+
+    fn listen_preferences(&self) -> SocketAddr {
+        SocketAddr::new(
+            self.listen_ip,
+            parse_port(&self.listen_port).unwrap_or(DEFAULT_PORT),
+        )
+    }
+
     fn start_server(&mut self) {
         let port = match parse_port(&self.listen_port) {
             Ok(port) => port,
@@ -398,19 +417,15 @@ impl App {
             }
         };
         let listen = SocketAddr::new(self.listen_ip, port);
+        let settings = self.preferences(Role::Server, listen);
         let state = self.state.clone();
         let handle = self.runtime.clone();
         self.status = "Starting server…".into();
         self.launch(move |events, stopped| {
             handle.spawn(async move {
+                let listener = bind_listener(listen).await?;
                 let clipboard = Arc::from(clipboard::detect_backend()?);
-                let listener = TcpListener::bind(listen)
-                    .await
-                    .map_err(|e| format!("Listen on {listen}: {e}"))?;
-                state.save_desktop_settings(DesktopSettings {
-                    role: Role::Server,
-                    listen,
-                })?;
+                state.save_desktop_settings(&settings)?;
                 let _ = events.send(Event::Status(format!("Listening on {listen}")));
                 server::serve(
                     listener,
@@ -464,11 +479,13 @@ impl App {
             }
         };
         let state = self.state.clone();
+        let settings = self.preferences(Role::Client, self.listen_preferences());
         let handle = self.runtime.clone();
         self.status = "Requesting pairing…".into();
         self.launch(move |events, mut stopped| handle.spawn(async move {
             tokio::select! {
                 result = async {
+                    state.save_desktop_settings(&settings)?;
                     let peer = address.clone();
                     let paired = pairing::run(address, &state, |code| confirm(events.clone(), peer, code)).await?;
                     let _ = events.send(Event::Paired(paired.address.clone(), crate::state::token_id(&paired.token)));
@@ -520,14 +537,8 @@ impl App {
                 self.refresh_clients();
             }
             Role::Client => {
-                let listen = SocketAddr::new(
-                    self.listen_ip,
-                    self.listen_port.parse().unwrap_or(DEFAULT_PORT),
-                );
-                match self
-                    .state
-                    .save_desktop_settings(DesktopSettings { role, listen })
-                {
+                let settings = self.preferences(role, self.listen_preferences());
+                match self.state.save_desktop_settings(&settings) {
                     Ok(()) => self.load_client(),
                     Err(error) => {
                         self.role = None;
@@ -544,7 +555,8 @@ impl App {
         if let Some(job) = &mut self.job {
             while let Ok(event) = job.events.try_recv() {
                 match event {
-                    Event::Status(status) => self.status = status,
+                    Event::Status(status) if job.stop.is_some() => self.status = status,
+                    Event::Status(_) => (),
                     Event::Approve(approval)
                         if job.stop.is_some() && !approval.answer.is_closed() =>
                     {
@@ -598,6 +610,22 @@ impl App {
     }
 
     fn draw(&mut self, ui: &mut egui::Ui) {
+        let (text, error) = if let Some(error) = &self.error {
+            (error.as_str(), true)
+        } else if self.waiting {
+            ("Waiting for server confirmation…", false)
+        } else if self.status.is_empty() {
+            ("Choose a device mode to get started.", false)
+        } else {
+            (self.status.as_str(), false)
+        };
+        egui::Panel::bottom("connection-status")
+            .frame(
+                egui::Frame::new()
+                    .fill(style::MANTLE)
+                    .inner_margin(egui::Margin::symmetric(20, 8)),
+            )
+            .show(ui, |ui| style::status(ui, text, error));
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(BASE).inner_margin(20))
             .show(ui, |ui| {
@@ -611,9 +639,6 @@ impl App {
                             Role::Server => self.server_ui(ui),
                             Role::Client => surface(ui, |ui| self.client_ui(ui)),
                         }
-                    }
-                    if let Some(error) = &self.error {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
                     }
                 });
             });
@@ -633,7 +658,9 @@ impl App {
                 .add_enabled_ui(self.job.is_none(), |ui| {
                     ui.horizontal(|ui| {
                         style::mode_label(ui, "Client", !server);
-                        let changed = style::mode_switch(ui, &mut server).changed();
+                        let changed = style::mode_switch(ui, &mut server)
+                            .on_disabled_hover_text("Stop the current session to switch modes.")
+                            .changed();
                         style::mode_label(ui, "Server", server);
                         changed
                     })
@@ -652,8 +679,6 @@ impl App {
                 }
             } else if changed {
                 self.choose(if server { Role::Server } else { Role::Client });
-            } else if self.job.is_some() {
-                ui.label("Stop the current session to switch modes.");
             }
         });
     }
@@ -661,7 +686,6 @@ impl App {
     fn server_ui(&mut self, ui: &mut egui::Ui) {
         surface(ui, |ui| {
             section(ui, '\u{f233}', "Server Configuration");
-            ui.label(&self.status);
             ui.add_enabled_ui(self.job.is_none(), |ui| {
                 ui.label("Listen address");
                 egui::ComboBox::from_id_salt("listen-address")
@@ -679,18 +703,21 @@ impl App {
                 if ui.small_button("Refresh addresses").clicked() {
                     self.addresses = listen_addresses();
                 }
-                ui.label("Port");
-                ui.add(egui::TextEdit::singleline(&mut self.listen_port).desired_width(100.0));
-                if ui.button("Start Server").clicked() {
-                    self.start_server();
-                }
+                ui.horizontal(|ui| {
+                    let label = ui.label("Port");
+                    ui.add(egui::TextEdit::singleline(&mut self.listen_port).desired_width(100.0))
+                        .labelled_by(label.id);
+                });
             });
-            if let Some(job) = &self.job {
-                if ui
-                    .add_enabled(job.stop.is_some(), egui::Button::new("Stop Server"))
-                    .clicked()
-                {
+            let (label, icon, enabled) = match &self.job {
+                Some(job) => ("Stop Server", '\u{f04d}', job.stop.is_some()),
+                None => ("Start Server", '\u{f04b}', true),
+            };
+            if style::action(ui, icon, label, enabled).clicked() {
+                if self.job.is_some() {
                     self.stop_job();
+                } else {
+                    self.start_server();
                 }
             }
         });
@@ -722,10 +749,6 @@ impl App {
         if let Some((address, id)) = &self.paired {
             ui.label(format!("Paired server: {address}"));
             ui.label(format!("Client ID: {}", &id[..12]));
-        }
-        ui.label(&self.status);
-        if self.waiting {
-            ui.label("Waiting for server confirmation…");
         }
         if self.paired.is_some() {
             if self.job.is_none() && ui.button("Connect").clicked() {
@@ -886,6 +909,20 @@ fn listen_addresses() -> Vec<(IpAddr, String)> {
     addresses
 }
 
+async fn bind_listener(address: SocketAddr) -> Result<TcpListener, String> {
+    TcpListener::bind(address).await.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AddrInUse {
+            format!(
+                "Port {} is already in use on {}. Choose another port.",
+                address.port(),
+                address.ip()
+            )
+        } else {
+            format!("Cannot listen on {address}: {error}")
+        }
+    })
+}
+
 fn parse_port(value: &str) -> Result<u16, String> {
     value
         .trim()
@@ -918,6 +955,22 @@ fn endpoint(host: &str, port: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn server_start_reports_an_occupied_port_and_can_retry() {
+        let occupied = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = occupied.local_addr().unwrap();
+        let error = bind_listener(address).await.unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "Port {} is already in use on 127.0.0.1. Choose another port.",
+                address.port()
+            )
+        );
+        drop(occupied);
+        assert!(bind_listener(address).await.is_ok());
+    }
 
     #[test]
     fn endpoint_uses_a_separate_port_for_hostnames_and_ip_addresses() {
