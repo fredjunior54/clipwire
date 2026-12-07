@@ -44,14 +44,18 @@ if [[ $sync == false ]]; then
 fi
 
 if ! awk -v version="$version" '
+  /^<p align="center"><strong>V[0-9]+\.[0-9]+\.[0-9]+<\/strong><\/p>$/ {
+    sub(/V[0-9.]+/, "V" version)
+    header++
+  }
   /^clipwire version [0-9]+\.[0-9]+\.[0-9]+$/ {
     $0 = "clipwire version " version
-    count++
+    example++
   }
   { print }
-  END { if (count != 1) exit 1 }
+  END { if (header != 1 || example != 1) exit 1 }
 ' README.md > "$tmp_dir/README.md"; then
-  printf 'Expected one CLI version example in README.md.\n' >&2
+  printf 'Expected one version header and one CLI version example in README.md.\n' >&2
   exit 1
 fi
 

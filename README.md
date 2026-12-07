@@ -1,4 +1,12 @@
-# 🚀 clipwire
+<p align="center">
+  <img src="assets/logo.png" alt="ClipWire logo" width="220">
+</p>
+<h1 align="center">ClipWire</h1>
+<p align="center"><strong>V0.1.7</strong></p>
+<p align="center">
+  <img src="https://img.shields.io/badge/platform-Linux-333333" alt="Platform: Linux">
+  <img src="https://img.shields.io/badge/transport-TLS%201.3-006B54" alt="Transport: TLS 1.3">
+</p>
 
 > Syncs the **clipboard** across machines over a simple TCP connection.
 
@@ -65,7 +73,7 @@ Pair once per client. On later runs, use `clipwire serve` and `clipwire connect`
 With no arguments, **clipwire** prints its version followed by the help text:
 
 ```text
-clipwire version 0.1.6
+clipwire version 0.1.7
 
 Sync clipboard across machines via TCP/IP
 ...
