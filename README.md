@@ -53,7 +53,7 @@ clipwire --join 192.168.1.26
 With no arguments, **clipwire** prints its version followed by the help text:
 
 ```text
-clipwire version 0.1.4
+clipwire version 0.1.5
 
 Sync clipboard across machines via TCP/IP
 ...
