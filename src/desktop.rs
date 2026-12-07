@@ -5,12 +5,17 @@ use crate::{client, clipboard, pairing, server, tls};
 use eframe::egui::{self, ViewportCommand};
 use ksni::blocking::TrayMethods;
 use ksni::menu::{MenuItem, StandardItem};
+use std::cell::RefCell;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::rc::Rc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::Duration;
 use style::{section, surface, BASE, GAP, GREEN};
 use tokio::net::TcpListener;
-use tokio::runtime::Runtime;
+use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -54,15 +59,76 @@ struct Job {
     events: mpsc::UnboundedReceiver<Event>,
 }
 
-#[derive(Clone, Copy)]
-enum TrayAction {
-    Show,
-    Hide,
-    Quit,
+const INSTANCE_NAME: &str = "io.github.fredjunior54.ClipWire";
+const INSTANCE_PATH: &str = "/io/github/fredjunior54/ClipWire";
+
+#[derive(Default)]
+struct Window {
+    visible: AtomicBool,
+    quit: AtomicBool,
+    focus: AtomicBool,
+}
+
+impl Window {
+    fn toggle(&self) {
+        self.visible.fetch_xor(true, Ordering::Relaxed);
+    }
+}
+
+struct Instance(Arc<Window>);
+
+#[zbus::interface(name = "io.github.fredjunior54.ClipWire")]
+impl Instance {
+    fn show_window(&self) {
+        self.0.focus.store(true, Ordering::Relaxed);
+        self.0.visible.store(true, Ordering::Relaxed);
+    }
+}
+
+async fn register_instance(window: Arc<Window>) -> zbus::Result<zbus::Connection> {
+    zbus::connection::Builder::session()?
+        .serve_at(INSTANCE_PATH, Instance(window))?
+        .name(INSTANCE_NAME)?
+        .build()
+        .await
+}
+
+async fn show_running_window() -> Result<(), String> {
+    let result = tokio::time::timeout(Duration::from_secs(2), async {
+        let bus = zbus::Connection::session().await?;
+        loop {
+            let result = bus
+                .call_method(
+                    Some(INSTANCE_NAME),
+                    INSTANCE_PATH,
+                    Some(INSTANCE_NAME),
+                    "ShowWindow",
+                    &(),
+                )
+                .await;
+            match result {
+                Ok(_) => return Ok(()),
+                Err(zbus::Error::MethodError(name, _, _))
+                    if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown" =>
+                {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(format!(
+            "ClipWire is already running, but its window could not be opened: {error}"
+        )),
+        Err(_) => Err("ClipWire is already running, but window activation timed out.".into()),
+    }
 }
 
 struct Tray {
-    commands: std::sync::mpsc::Sender<TrayAction>,
+    window: Arc<Window>,
     icon: ksni::Icon,
 }
 
@@ -77,38 +143,60 @@ impl ksni::Tray for Tray {
         vec![self.icon.clone()]
     }
     fn activate(&mut self, _: i32, _: i32) {
-        let _ = self.commands.send(TrayAction::Show);
+        self.window.toggle();
     }
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        [
-            ("Show ClipWire", TrayAction::Show),
-            ("Hide ClipWire", TrayAction::Hide),
-            ("Quit", TrayAction::Quit),
-        ]
-        .into_iter()
-        .map(|(label, action)| {
+        let label = if self.window.visible.load(Ordering::Relaxed) {
+            "Hide ClipWire"
+        } else {
+            "Show ClipWire"
+        };
+        vec![
             StandardItem {
                 label: label.into(),
-                activate: Box::new(move |tray: &mut Self| {
-                    let _ = tray.commands.send(action);
+                activate: Box::new(|tray: &mut Self| tray.window.toggle()),
+                ..Default::default()
+            }
+            .into(),
+            MenuItem::Separator,
+            StandardItem {
+                label: "Quit".into(),
+                activate: Box::new(|tray: &mut Self| {
+                    tray.window.quit.store(true, Ordering::Relaxed)
                 }),
                 ..Default::default()
             }
-            .into()
-        })
-        .collect()
+            .into(),
+        ]
     }
 }
 
 pub fn run() -> Result<(), String> {
     let runtime = Runtime::new().map_err(|e| format!("Start application runtime: {e}"))?;
     let state = State::open()?;
+    let lock = state
+        .instance_lock()
+        .map_err(|e| format!("Open ClipWire instance lock: {e}"))?;
+    match lock.try_lock() {
+        Ok(()) => (),
+        Err(std::fs::TryLockError::WouldBlock) => return runtime.block_on(show_running_window()),
+        Err(e) => return Err(format!("Lock the ClipWire instance: {e}")),
+    }
+    let window = Arc::new(Window::default());
+    window.visible.store(true, Ordering::Relaxed);
+    let _instance = match runtime.block_on(register_instance(window.clone())) {
+        Ok(instance) => Some(instance),
+        Err(zbus::Error::NameTaken) => return runtime.block_on(show_running_window()),
+        Err(error) => {
+            tracing::debug!(%error, "Desktop activation service unavailable");
+            None
+        }
+    };
     let settings = state.desktop_settings()?;
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
         .map_err(|e| format!("Decode ClipWire icon: {e}"))?;
-    let (commands, actions) = std::sync::mpsc::channel();
     let tray = (Tray {
-        commands,
+        window: window.clone(),
         icon: ksni::Icon {
             width: icon.width as i32,
             height: icon.height as i32,
@@ -123,8 +211,58 @@ pub fn run() -> Result<(), String> {
     })
     .spawn()
     .ok();
-    let has_tray = tray.is_some();
-    let output = eframe::run_native(
+    let app = Rc::new(RefCell::new(App::new(
+        runtime.handle().clone(),
+        state,
+        settings,
+    )));
+    let result = loop {
+        if window.quit.load(Ordering::Relaxed) {
+            break Ok(());
+        }
+        if window.visible.load(Ordering::Relaxed) {
+            if let Some(tray) = &tray {
+                tray.update(|_| ());
+            }
+            if let Err(error) = open_window(window.clone(), icon.clone(), app.clone()) {
+                break Err(error);
+            }
+            let Some(tray) = &tray else {
+                break Ok(());
+            };
+            tray.update(|_| ());
+        }
+        while !window.visible.load(Ordering::Relaxed) && !window.quit.load(Ordering::Relaxed) {
+            let mut app = app.borrow_mut();
+            app.poll_job();
+            if app.approval.is_some() {
+                window.visible.store(true, Ordering::Relaxed);
+                break;
+            }
+            std::thread::sleep(UI_TICK);
+        }
+    };
+    if let Some(tray) = tray {
+        tray.shutdown();
+    }
+    let mut app = app.borrow_mut();
+    app.stop_job();
+    if let Some(job) = app.job.take() {
+        runtime.block_on(async {
+            let _ = tokio::time::timeout(Duration::from_secs(2), job.handle).await;
+        });
+    }
+    drop(_instance);
+    runtime.shutdown_timeout(Duration::from_secs(2));
+    result
+}
+
+fn open_window(
+    window: Arc<Window>,
+    icon: egui::IconData,
+    app: Rc<RefCell<App>>,
+) -> Result<(), String> {
+    eframe::run_native(
         "ClipWire",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
@@ -137,20 +275,52 @@ pub fn run() -> Result<(), String> {
         },
         Box::new(move |cc| {
             style::install(&cc.egui_ctx);
-            Ok(Box::new(App::new(
-                runtime, state, settings, actions, has_tray,
-            )))
+            Ok(Box::new(WindowView { window, app }))
         }),
     )
-    .map_err(|e| format!("Open ClipWire window: {e}"));
-    if let Some(tray) = tray {
-        tray.shutdown();
+    .map_err(|e| format!("Open ClipWire window: {e}"))
+}
+
+struct WindowView {
+    window: Arc<Window>,
+    app: Rc<RefCell<App>>,
+}
+
+impl eframe::App for WindowView {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        ctx.request_repaint_after(UI_TICK);
+        let mut app = self.app.borrow_mut();
+        let closing = ctx.input(|input| input.viewport().close_requested());
+        if closing {
+            app.decline();
+            self.window.visible.store(false, Ordering::Relaxed);
+        } else if self.window.quit.load(Ordering::Relaxed)
+            || !self.window.visible.load(Ordering::Relaxed)
+        {
+            app.decline();
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        } else {
+            if self.window.focus.swap(false, Ordering::Relaxed) {
+                if ctx.input(|input| input.viewport().minimized == Some(true)) {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                }
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+            app.poll_job();
+        }
     }
-    output
+
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        BASE.to_normalized_gamma_f32()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.app.borrow_mut().draw(ui);
+    }
 }
 
 struct App {
-    runtime: Runtime,
+    runtime: Handle,
     state: State,
     role: Option<Role>,
     first_server: bool,
@@ -168,19 +338,10 @@ struct App {
     forgetting: bool,
     status: String,
     error: Option<String>,
-    tray_actions: std::sync::mpsc::Receiver<TrayAction>,
-    has_tray: bool,
-    quitting: bool,
 }
 
 impl App {
-    fn new(
-        runtime: Runtime,
-        state: State,
-        settings: Option<DesktopSettings>,
-        tray_actions: std::sync::mpsc::Receiver<TrayAction>,
-        has_tray: bool,
-    ) -> Self {
+    fn new(runtime: Handle, state: State, settings: Option<DesktopSettings>) -> Self {
         let listen = settings.map_or_else(
             || SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT)),
             |s| s.listen,
@@ -204,9 +365,6 @@ impl App {
             forgetting: false,
             status: String::new(),
             error: None,
-            tray_actions,
-            has_tray,
-            quitting: false,
         };
         match app.role {
             Some(Role::Server) => app.start_server(),
@@ -241,7 +399,7 @@ impl App {
         };
         let listen = SocketAddr::new(self.listen_ip, port);
         let state = self.state.clone();
-        let handle = self.runtime.handle().clone();
+        let handle = self.runtime.clone();
         self.status = "Starting server…".into();
         self.launch(move |events, stopped| {
             handle.spawn(async move {
@@ -286,7 +444,7 @@ impl App {
     }
 
     fn start_client(&mut self, paired: Pairing) {
-        let handle = self.runtime.handle().clone();
+        let handle = self.runtime.clone();
         self.launch(move |events, mut stopped| {
             handle.spawn(async move {
                 tokio::select! {
@@ -306,7 +464,7 @@ impl App {
             }
         };
         let state = self.state.clone();
-        let handle = self.runtime.handle().clone();
+        let handle = self.runtime.clone();
         self.status = "Requesting pairing…".into();
         self.launch(move |events, mut stopped| handle.spawn(async move {
             tokio::select! {
@@ -353,18 +511,6 @@ impl App {
         }
     }
 
-    fn stop_and_quit(&mut self, ctx: &egui::Context) {
-        self.quitting = true;
-        self.stop_job();
-        ctx.request_repaint();
-    }
-
-    fn show(ctx: &egui::Context) {
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(ViewportCommand::Focus);
-    }
-
     fn choose(&mut self, role: Role) {
         self.role = Some(role);
         self.error = None;
@@ -393,28 +539,8 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        ctx.request_repaint_after(UI_TICK);
-        for action in self.tray_actions.try_iter().collect::<Vec<_>>() {
-            match action {
-                TrayAction::Show => Self::show(ctx),
-                TrayAction::Hide => {
-                    self.decline();
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-                }
-                TrayAction::Quit => self.stop_and_quit(ctx),
-            }
-        }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            self.decline();
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            if self.has_tray {
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            } else {
-                self.stop_and_quit(ctx);
-            }
-        }
+impl App {
+    fn poll_job(&mut self) {
         if let Some(job) = &mut self.job {
             while let Ok(event) = job.events.try_recv() {
                 match event {
@@ -423,7 +549,6 @@ impl eframe::App for App {
                         if job.stop.is_some() && !approval.answer.is_closed() =>
                     {
                         self.approval = Some(approval);
-                        Self::show(ctx);
                     }
                     Event::Approve(_) => (),
                     Event::Paired(address, id) => {
@@ -470,16 +595,9 @@ impl eframe::App for App {
         {
             self.approval = None;
         }
-        if self.quitting && self.job.is_none() {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        }
     }
 
-    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        BASE.to_normalized_gamma_f32()
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn draw(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(BASE).inner_margin(20))
             .show(ui, |ui| {

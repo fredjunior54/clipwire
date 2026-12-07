@@ -576,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "clipwire"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "bincode",
  "clap",
@@ -591,6 +591,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]

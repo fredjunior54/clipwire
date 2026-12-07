@@ -56,6 +56,14 @@ impl State {
         Ok(Self(path))
     }
 
+    pub fn instance_lock(&self) -> io::Result<fs::File> {
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.0.join("instance.lock"))
+    }
+
     pub fn identity(&self) -> Result<Identity, String> {
         let path = self.0.join("server-identity");
         if let Some(identity) = load(&path)? {
