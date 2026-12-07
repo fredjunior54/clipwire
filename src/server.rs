@@ -7,14 +7,14 @@ use std::collections::HashMap;
 use std::io::{self, IsTerminal};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::io::{self as async_io, AsyncWriteExt, WriteHalf};
+use tokio::io::{self as async_io, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::server::TlsStream;
 
-type PeerWriter = Arc<Mutex<WriteHalf<TlsStream<TcpStream>>>>;
-
-type PeerMap = Arc<Mutex<HashMap<String, PeerWriter>>>;
+pub(crate) const MAX_PENDING_CONNECTIONS: usize = 32;
+type PendingFrame = Option<Arc<[u8]>>;
+type PeerMap = Arc<Mutex<HashMap<u64, watch::Sender<PendingFrame>>>>;
 
 pub async fn run(
     addr: SocketAddr,
@@ -35,11 +35,11 @@ pub(crate) async fn serve(
     let acceptor = tls::acceptor(state.identity()?)?;
     let state = Arc::new(state);
     let pairing = Arc::new(Mutex::new(()));
+    let pending = Arc::new(Semaphore::new(MAX_PENDING_CONNECTIONS));
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     tracing::info!("🔌 Server listening on {addr}");
 
     let peers: PeerMap = Arc::new(Mutex::new(HashMap::new()));
-    let server_id = format!("server-{}", std::process::id());
 
     // Shared "last known clipboard" so applying a remote update does not echo back
     let last: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
@@ -47,7 +47,6 @@ pub(crate) async fn serve(
     // Spawn clipboard polling task for the server itself
     let server_clipboard = clipboard.clone();
     let server_peers = peers.clone();
-    let server_id_clone = server_id.clone();
     let last_poll = last.clone();
     tokio::spawn(async move {
         loop {
@@ -66,12 +65,7 @@ pub(crate) async fn serve(
             };
 
             if let Some(content) = to_send {
-                broadcast(
-                    &server_peers,
-                    &Message::ClipboardUpdate { content },
-                    &server_id_clone,
-                )
-                .await;
+                broadcast(&server_peers, &Message::ClipboardUpdate { content }, None).await;
             }
         }
     });
@@ -82,6 +76,10 @@ pub(crate) async fn serve(
             .await
             .map_err(|e| format!("Failed to accept connection: {}", e))?;
 
+        let Ok(permit) = pending.clone().try_acquire_owned() else {
+            // Drop the socket before spawning a task or starting TLS.
+            continue;
+        };
         let acceptor = acceptor.clone();
         let state = state.clone();
         let pairing = pairing.clone();
@@ -117,12 +115,7 @@ pub(crate) async fn serve(
                         .await
                     }
                     Message::Authenticate(token) if state.allows(&token) => {
-                        within(
-                            tls::HANDSHAKE_TIMEOUT,
-                            write_message(&mut stream, &Message::Authenticated),
-                        )
-                        .await?;
-                        handle_client(stream, next_id.to_string(), peers, clipboard, last).await
+                        handle_client(stream, next_id, peers, clipboard, last, permit).await
                     }
                     _ => {
                         within(
@@ -143,20 +136,41 @@ pub(crate) async fn serve(
 }
 
 async fn handle_client(
-    stream: TlsStream<TcpStream>,
-    peer_id: String,
+    mut stream: TlsStream<TcpStream>,
+    peer_id: u64,
     peers: PeerMap,
     clipboard: Arc<dyn Clipboard>,
     last: Arc<Mutex<String>>,
+    permit: OwnedSemaphorePermit,
 ) -> Result<(), String> {
-    let (mut read_half, write_half) = async_io::split(stream);
-    let write_half = Arc::new(Mutex::new(write_half));
-    // Register the peer's write half
-    {
-        let mut peers_guard = peers.lock().await;
-        peers_guard.insert(peer_id.clone(), write_half);
+    let (outbox, inbox) = watch::channel(None);
+    peers.lock().await.insert(peer_id, outbox);
+    let result = async {
+        within(
+            tls::HANDSHAKE_TIMEOUT,
+            write_message(&mut stream, &Message::Authenticated),
+        )
+        .await?;
+        // Existing sync sessions must not consume pending-connection slots.
+        drop(permit);
+        let (read_half, write_half) = async_io::split(stream);
+        tokio::select! {
+            result = receive_updates(read_half, peer_id, &peers, &*clipboard, &last) => result,
+            result = send_updates(write_half, inbox) => result,
+        }
     }
+    .await;
+    peers.lock().await.remove(&peer_id);
+    result
+}
 
+async fn receive_updates(
+    mut read_half: impl async_io::AsyncRead + Unpin,
+    peer_id: u64,
+    peers: &PeerMap,
+    clipboard: &dyn Clipboard,
+    last: &Mutex<String>,
+) -> Result<(), String> {
     // Read messages from client
     loop {
         let msg = match read_message(&mut read_half).await {
@@ -185,61 +199,84 @@ async fn handle_client(
                 }
 
                 // Broadcast to all other peers
-                broadcast(&peers, &Message::ClipboardUpdate { content }, &peer_id).await;
+                broadcast(peers, &Message::ClipboardUpdate { content }, Some(peer_id)).await;
             }
             _ => break,
         }
     }
 
-    // Remove from peers
-    {
-        let mut peers_guard = peers.lock().await;
-        peers_guard.remove(&peer_id);
-    }
-
     Ok(())
 }
 
-async fn broadcast(peers: &PeerMap, msg: &Message, exclude_id: &str) {
-    let frame = match encode_message(msg) {
-        Ok(f) => f,
+async fn send_updates(
+    mut writer: impl AsyncWrite + Unpin,
+    mut inbox: watch::Receiver<PendingFrame>,
+) -> Result<(), String> {
+    while inbox.changed().await.is_ok() {
+        let pending = inbox.borrow_and_update().clone();
+        if let Some(frame) = pending {
+            within(tls::HANDSHAKE_TIMEOUT, async {
+                writer.write_all(&frame).await.map_err(|e| e.to_string())?;
+                writer.flush().await.map_err(|e| e.to_string())
+            })
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn broadcast(peers: &PeerMap, msg: &Message, exclude_id: Option<u64>) {
+    let frame: Arc<[u8]> = match encode_message(msg) {
+        Ok(frame) => frame.into(),
         Err(e) => {
-            tracing::error!("❌ Failed to serialize message: {}", e);
+            tracing::error!("Failed to serialize clipboard update: {e}");
             return;
         }
     };
-
-    // Snapshot the target write halves without holding the map lock during I/O
-    let targets: Vec<(String, PeerWriter)> = {
-        let peers_guard = peers.lock().await;
-        peers_guard
-            .iter()
-            .filter(|(id, _)| id.as_str() != exclude_id)
-            .map(|(id, w)| (id.clone(), w.clone()))
-            .collect()
-    };
-
-    let mut dead = Vec::new();
-    for (id, write_half) in targets {
-        let mut write_half = write_half.lock().await;
-        if let Err(e) = within(tls::HANDSHAKE_TIMEOUT, async {
-            write_half
-                .write_all(&frame)
-                .await
-                .map_err(|e| e.to_string())?;
-            write_half.flush().await.map_err(|e| e.to_string())
-        })
-        .await
-        {
-            tracing::error!("❌ Failed to send to {}: {}", id, e);
-            dead.push(id);
+    // Keep only the latest pending clipboard value for each peer, without waiting for network I/O.
+    for (&id, outbox) in peers.lock().await.iter() {
+        if Some(id) != exclude_id {
+            let _ = outbox.send(Some(frame.clone()));
         }
     }
+}
 
-    if !dead.is_empty() {
-        let mut peers_guard = peers.lock().await;
-        for id in dead {
-            peers_guard.remove(&id);
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn slow_peer_does_not_block_and_keeps_only_the_latest_pending_update() {
+        let peers = PeerMap::default();
+        let (slow_outbox, slow_inbox) = watch::channel(None);
+        let (fast_outbox, fast_inbox) = watch::channel(None);
+        peers
+            .lock()
+            .await
+            .extend([(0, slow_outbox), (1, fast_outbox)]);
+        let (slow_writer, mut slow_reader) = async_io::duplex(1);
+        let (fast_writer, mut fast_reader) = async_io::duplex(256);
+        let slow = tokio::spawn(send_updates(slow_writer, slow_inbox));
+        let fast = tokio::spawn(send_updates(fast_writer, fast_inbox));
+        within(std::time::Duration::from_secs(3), async {
+            let update = |content: &str| Message::ClipboardUpdate { content: content.into() };
+            broadcast(&peers, &update("first"), None).await;
+            // Wait for the slow writer to start a frame it cannot finish by itself.
+            let mut first_byte = [0];
+            async_io::AsyncReadExt::read_exact(&mut slow_reader, &mut first_byte).await.unwrap();
+            broadcast(&peers, &update("superseded"), None).await;
+            broadcast(&peers, &update("latest"), None).await;
+            loop {
+                if matches!(read_message(&mut fast_reader).await?, Message::ClipboardUpdate { content } if content == "latest") {
+                    break;
+                }
+            }
+            let mut first_frame = vec![0; encode_message(&update("first"))?.len() - 1];
+            async_io::AsyncReadExt::read_exact(&mut slow_reader, &mut first_frame).await.unwrap();
+            assert!(matches!(read_message(&mut slow_reader).await?, Message::ClipboardUpdate { content } if content == "latest"));
+            Ok(())
+        }).await.unwrap();
+        slow.abort();
+        fast.abort();
     }
 }

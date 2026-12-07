@@ -260,7 +260,19 @@ mod tests {
         stored.token = real_token;
         let mut sender = connect(&stored).await.unwrap();
         let mut receiver = connect(&stored).await.unwrap();
-        // A receiver joins the broadcast map after its authentication response is flushed.
+        let mut pending = Vec::new();
+        for _ in 0..crate::server::MAX_PENDING_CONNECTIONS {
+            pending.push(
+                tls::dial(&address, Some(&stored.certificate))
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert!(tls::dial(&address, Some(&stored.certificate))
+            .await
+            .is_err());
+
+        // Paired clients keep syncing even when all pending connection slots are occupied.
         clipboard.write("server update").unwrap();
         let msg = within(
             Duration::from_secs(3),
@@ -298,6 +310,18 @@ mod tests {
         )
         .await
         .is_err());
+
+        drop(pending);
+        within(Duration::from_secs(3), async {
+            loop {
+                if connect(&stored).await.is_ok() {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
 
         let replacement = State::at(dir.path().join("replacement"))
             .unwrap()

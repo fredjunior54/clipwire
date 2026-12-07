@@ -2,7 +2,7 @@
   <img src="assets/logo.png" alt="ClipWire logo" width="220">
 </p>
 <h1 align="center">ClipWire</h1>
-<p align="center"><strong>V0.1.9</strong></p>
+<p align="center"><strong>V0.1.10</strong></p>
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Linux-333333" alt="Platform: Linux">
   <img src="https://img.shields.io/badge/transport-TLS%201.3-006B54" alt="Transport: TLS 1.3">
@@ -75,7 +75,7 @@ terminal, but it still needs access to the local clipboard.
 With no arguments, **clipwire** prints its version followed by the help text:
 
 ```text
-clipwire version 0.1.9
+clipwire version 0.1.10
 
 Sync clipboard across machines via TCP/IP
 ...
@@ -118,6 +118,10 @@ The script requires a completed pairing and a built binary at `target/release/cl
   and forwards them to the other connected clients. Each peer remembers the last value to avoid
   sending an update back. Messages use a **`[big-endian u32 length][bincode payload]`** frame with a
   **16 MiB** payload limit.
+- The server allows up to **32 pending connections** during TLS, authentication, or pairing. It closes
+  additional connections while those slots are full without interrupting existing sync sessions.
+- The server keeps only the latest clipboard update waiting to be sent to each client. A slow client
+  does not hold up the others, and the server closes its connection if a write times out.
 
 ## 🗂️ Project Structure
 
