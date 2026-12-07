@@ -1,123 +1,129 @@
 # 🚀 clipwire
 
-> Sincroniza a **área de transferência** entre máquinas através de uma conexão TCP simples.
+> Syncs the **clipboard** across machines over a simple TCP connection.
 
-## 📖 Descrição
+## 📖 Description
 
-O **clipwire** mantém o clipboard de várias máquinas em sincronia: um processo roda em modo **servidor**,
-outros rodam em modo **cliente** conectando nele. Cada lado faz *polling* do clipboard local a cada **300 ms**;
-quando o conteúdo muda, ele é enviado pela rede e aplicado nos demais peers (o servidor também aplica
-localmente e faz o *broadcast* para os outros clientes).
+**clipwire** keeps the clipboard in sync across machines. One process runs as the **server**, and other
+processes connect to it as **clients**. Each side polls its local clipboard every **300 ms**. When the
+content changes, it sends the update over the network. The server applies incoming updates locally and
+broadcasts them to the other clients.
 
-O projeto **não** criptografa o tráfego, **não** faz autenticação e **não** transfere imagens ou arquivos —
-apenas **texto simples**. Foi pensado para rodar em redes privadas (ex.: VPN Tailscale).
+The project does **not** encrypt traffic, authenticate peers, or transfer images or files. It syncs
+**plain text** only and is intended for private networks, such as a Tailscale VPN.
 
-## ✅ Requisitos
+## ✅ Requirements
 
-- **SO:** Linux com servidor gráfico
-- **Backend do clipboard:**
+- **OS:** Linux with a display server
+- **Clipboard backend:**
   - **Wayland:** `wl-clipboard` (`wl-paste` / `wl-copy`)
   - **X11:** `xclip`
-  - A detecção é automática: `WAYLAND_DISPLAY` tem prioridade, senão `DISPLAY`
-- **Rust:** toolchain estável (build com `cargo`)
-- **Porta:** `8484/TCP` (configurável) liberada entre as máquinas
+  - Detection is automatic: `WAYLAND_DISPLAY` takes precedence over `DISPLAY`
+- **Rust:** stable toolchain (build with `cargo`)
+- **Port:** `8484/TCP` (configurable) must be reachable between machines
 
-## 📦 Instalação
+## 📦 Installation
 
 ```bash
-git clone ssh://git@gitea.pvtlab.online:222/antrax/clipwire.git
+git clone git@github.com:fredjunior54/clipwire.git
 cd clipwire
 cargo build --release
 ```
 
-O binário fica em `target/release/clipwire`. Para instalar no `PATH`:
+The binary is at `target/release/clipwire`. To install it on your `PATH`:
 
 ```bash
 cargo install --path .
 ```
 
-## ▶️ Uso
+## ▶️ Usage
 
-**Servidor** (a máquina que recebe as conexões):
+**Server** (the machine that accepts connections):
 
 ```bash
 clipwire --server --port 8484
 ```
 
-**Cliente** (conectando no servidor):
+**Client** (connecting to the server):
 
 ```bash
 clipwire --join 192.168.1.26
 ```
 
-Sem argumentos, o **clipwire** exibe a versão seguida do help:
+With no arguments, **clipwire** prints its version followed by the help text:
 
 ```text
-clipwire version 0.1.3
+clipwire version 0.1.4
 
 Sync clipboard across machines via TCP/IP
 ...
 ```
 
-A versão também pode ser consultada com `clipwire --version` (ou `-V`).
+You can also check the version with `clipwire --version` (or `-V`).
 
-### 🧰 Script auxiliar
+### 🧰 Helper Script
 
-O `run.sh` sobe um **cliente** em `192.168.1.26` após **10 segundos** de espera — útil para iniciar junto
-com a sessão gráfica, quando o servidor de display ainda não está pronto:
+`run.sh` waits **10 seconds** before starting a **client** that connects to `192.168.1.26`. This is
+useful when launching it with your graphical session, before the display server is ready:
 
 ```bash
 ./run.sh
 ```
 
-O script exige que o binário já exista em `target/release/clipwire`.
+The script requires a built binary at `target/release/clipwire`.
 
-## ⚙️ Configuração
+## ⚙️ Configuration
 
-| Flag            | Descrição                     | Padrão     |
-| --------------- | ----------------------------- | ---------- |
-| `--server`      | Inicia em modo servidor       | desativado |
-| `--join <ADDR>` | Conecta em um servidor        | —          |
-| `--bind <BIND>` | Endereço de escuta (servidor) | `0.0.0.0`  |
-| `--port <PORT>` | Porta (servidor e cliente)    | `8484`     |
+| Flag            | Description                  | Default     |
+| --------------- | ---------------------------- | ----------- |
+| `--server`      | Starts in server mode        | Off         |
+| `--join <ADDR>` | Connects to a server         | —           |
+| `--bind <BIND>` | Listen address (server only) | `0.0.0.0`   |
+| `--port <PORT>` | Port (server and client)     | `8484`      |
 
-Em modo cliente, `--join` aceita `host` (usa `--port`) ou `host:porta` explícito.
+In client mode, `--join` accepts `host` (uses `--port`) or an explicit `host:port`.
 
-## 🔄 Como funciona
+## 🔄 How It Works
 
-- Cada mensagem é embrulhada em um frame: **`[u32 big-endian com o tamanho][payload bincode]`**,
-  com limite de **16 MiB** por mensagem (`MAX_MESSAGE_SIZE`).
-- Dois tipos de mensagem: `Hello { peer_id }` no handshake e `ClipboardUpdate { content }` para o texto.
-- O servidor guarda o *write half* de cada peer e faz o **broadcast** apenas para os demais,
-  descartando peers cujas escritas falharem.
-- Um cache do último conteúdo conhecido evita **eco**: aplicar uma atualização remota não a reenvia de volta.
+- Each message is framed as **`[big-endian u32 length][bincode payload]`**. The receiver limits the
+  payload to **16 MiB** (`MAX_MESSAGE_SIZE`).
+- There are two message types: `Hello { peer_id }` for the handshake and `ClipboardUpdate { content }`
+  for text updates.
+- The server keeps each peer's write half and broadcasts updates only to the other peers. It removes
+  peers when writes to them fail.
+- A cache of the last known clipboard content prevents **echoes**: applying a remote update does not
+  send it back.
 
-## 🗂️ Estrutura
+## 🗂️ Project Structure
 
 ```text
 .
+├── AGENTS.md
 ├── Cargo.toml
-├── run.sh                 # cliente de conveniência (join 192.168.1.26)
+├── run.sh                 # Launches a client (joins 192.168.1.26)
+├── scripts/
+│   └── bump-version.sh    # Bumps the patch version and syncs the README
 └── src/
-    ├── main.rs            # entrada: parse do CLI e seleção de modo
-    ├── cli.rs             # flags (clap)
-    ├── protocol.rs        # framing, serialização e limite de tamanho
-    ├── server.rs          # listener, registro de peers e broadcast
-    ├── client.rs          # conexão, polling local e aplicação remota
+    ├── main.rs            # Entry point: parses arguments and selects a mode
+    ├── cli.rs             # CLI flags (clap)
+    ├── protocol.rs        # Framing, serialization, and message size limit
+    ├── server.rs          # Listener, peer registry, and broadcasting
+    ├── client.rs          # Connection, local polling, and remote updates
     └── clipboard/
-        ├── mod.rs         # trait Clipboard + detecção de backend
+        ├── mod.rs         # Clipboard trait and backend detection
         ├── wayland.rs     # wl-paste / wl-copy
         └── x11.rs         # xclip
 ```
 
-## 🛠️ Manutenção
+## 🛠️ Maintenance
 
-- **Logs:** o `clipwire` usa `tracing` e escreve no `stderr` (INFO por padrão).
+- **Logs:** `clipwire` uses `tracing` with an `INFO` level filter.
 - **Rebuild:** `cargo build --release`
-- **Qualidade:** `cargo fmt` e `cargo clippy --all-targets -- -D warnings`
-- **Versão:** vem do `Cargo.toml` (`CARGO_PKG_VERSION`), então basta editar o campo `version`.
-- **Sem daemon:** o processo precisa ficar rodando em primeiro plano ou sob seu gerenciador de sessão.
+- **Quality checks:** `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings`
+- **Version:** `Cargo.toml` is the source of truth. The binary reads `CARGO_PKG_VERSION` at build time.
+  See [`AGENTS.md`](AGENTS.md) for the release workflow.
+- **No daemon:** keep the process running in the foreground or under your session manager.
 
-## 📄 Licença
+## 📄 License
 
-Uso pessoal.
+Personal use.

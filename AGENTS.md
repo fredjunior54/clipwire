@@ -1,0 +1,15 @@
+# Clipwire Agent Instructions
+
+## Project
+
+- Clipwire is a Rust CLI that syncs plain-text clipboards over TCP. `src/main.rs` selects the server or client, `src/protocol.rs` defines the wire format, and `src/clipboard/` contains the Wayland and X11 backends.
+- Keep the README in American English and aligned with actual behavior. Preserve the warning that traffic is neither encrypted nor authenticated.
+
+## End-of-Iteration Releases
+
+At the end of every Pi iteration that changes tracked project files or adds project files, including documentation, publish one release on `origin/main`. Do not release read-only iterations.
+
+1. Use `[package].version` in `Cargo.toml` as the only source of truth. Run `./scripts/bump-version.sh` once to increment the patch and update the README's CLI version example. Only the maintainer may set a new major or minor version. If they set one for the current release, run `./scripts/bump-version.sh --sync` to publish exactly that version without an additional patch bump.
+2. Run `cargo check` to refresh the tracked `Cargo.lock`, then run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, and `cargo build --release --locked`. Verify that the lockfile's `clipwire` entry and `target/release/clipwire --version` match `Cargo.toml`. If a check fails, fix it without bumping the version again.
+3. Verify that `origin` pushes only to `git@github.com:fredjunior54/clipwire.git`, that the outgoing history contains no secrets, and that the intended `vX.Y.Z` tag does not already exist locally or on `origin`. Review `git status --short` and the diff, stage only the iteration's files, and check the staged paths and diff. Include the changes, `Cargo.toml`, `Cargo.lock`, and `README.md` together in one commit. Use an American English Conventional Commit with a descriptive subject; an emoji after the prefix is welcome.
+4. Push the release commit with `git push origin main`. Once that succeeds, create an annotated `vX.Y.Z` tag on that exact commit (use `vX.Y.Z` as the tag message), and publish it with `git push origin refs/tags/vX.Y.Z`. Verify that the remote tag points to the release commit. Never move or overwrite an existing tag. If either push fails, report which step failed and stop without another bump.
