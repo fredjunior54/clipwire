@@ -953,6 +953,9 @@ impl App {
                         self.project_open = Some(self.runtime.spawn_blocking(|| {
                             std::process::Command::new("xdg-open")
                                 .arg(PROJECT_PAGE)
+                                .stdin(std::process::Stdio::null())
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
                                 .status()
                                 .is_ok_and(|status| status.success())
                         }));
