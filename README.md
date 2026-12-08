@@ -2,7 +2,7 @@
   <img src="assets/logo.png" alt="ClipWire logo" width="220">
 </p>
 <h1 align="center">ClipWire</h1>
-<p align="center"><strong>V0.1.20</strong></p>
+<p align="center"><strong>V0.1.21</strong></p>
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Linux-333333" alt="Platform: Linux">
   <img src="https://img.shields.io/badge/transport-TLS%201.3-006B54" alt="Transport: TLS 1.3">
@@ -81,7 +81,7 @@ and a link to the project page.
 Use `clipwire --help` for the available options and `clipwire --version` (or `-V`) for the version:
 
 ```text
-clipwire version 0.1.20
+clipwire version 0.1.21
 ```
 
 ## ⚙️ Configuration
@@ -170,7 +170,7 @@ clipwire version 0.1.20
 
 Maintainers can run `./deploy.sh` manually on Linux x86_64 after publishing the tag and GitHub
 release for the version in `Cargo.toml`. Use an authenticated `gh` and the repository's SSH `origin`.
-The script builds from the published tag and attaches `clipwire-linux-x86_64.tar.gz`, containing the
+The script builds from the published tag and attaches `clipwire-X.Y.Z-linux-x86_64.tar.gz`, containing the
 executable and license notices. It skips the upload if that archive already exists. It does not
 create tags or releases.
 
