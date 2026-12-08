@@ -2,7 +2,7 @@
   <img src="assets/logo.png" alt="ClipWire logo" width="220">
 </p>
 <h1 align="center">ClipWire</h1>
-<p align="center"><strong>V0.1.21</strong></p>
+<p align="center"><strong>V0.1.22</strong></p>
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Linux-333333" alt="Platform: Linux">
   <img src="https://img.shields.io/badge/transport-TLS%201.3-006B54" alt="Transport: TLS 1.3">
@@ -51,6 +51,16 @@ The binary is at `target/release/clipwire`. To install it on your `PATH`:
 cargo install --locked --path .
 ```
 
+To add ClipWire to your application menu, make sure `clipwire` is on your desktop session's `PATH`
+and install the launcher and icon (Bash):
+
+```bash
+install -Dm644 clipwire.desktop "${XDG_DATA_HOME:-$HOME/.local/share}/applications/clipwire.desktop"
+install -Dm644 assets/icon.png "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/512x512/apps/clipwire.png"
+```
+
+When installing from a binary archive, use the bundled `clipwire.png` instead of `assets/icon.png`.
+
 ## ▶️ Usage
 
 Run `clipwire`. On first launch, use the **Device Mode** switch to choose **Client** or **Server**,
@@ -81,7 +91,7 @@ and a link to the project page.
 Use `clipwire --help` for the available options and `clipwire --version` (or `-V`) for the version:
 
 ```text
-clipwire version 0.1.21
+clipwire version 0.1.22
 ```
 
 ## ⚙️ Configuration
@@ -136,9 +146,10 @@ clipwire version 0.1.21
 │   ├── icon.png           # Window and tray icon
 │   └── logo.png           # README logo
 ├── LICENSE                # MIT license
-├── deploy.sh              # Manually uploads the Linux x86_64 binary archive
+├── clipwire.desktop       # Application menu launcher
 ├── scripts/
-│   └── bump-version.sh    # Bumps the patch version and syncs the README
+│   ├── bump-version.sh    # Bumps the patch version and syncs the README
+│   └── deploy.sh          # Manually uploads the Linux x86_64 binary archive
 └── src/
     ├── main.rs            # Desktop entry point, help, and version
     ├── desktop.rs         # egui screens, background jobs, and tray
@@ -168,11 +179,11 @@ clipwire version 0.1.21
 
 ### 📤 Binary Deployment
 
-Maintainers can run `./deploy.sh` manually on Linux x86_64 after publishing the tag and GitHub
+Maintainers can run `./scripts/deploy.sh` manually on Linux x86_64 after publishing the tag and GitHub
 release for the version in `Cargo.toml`. Use an authenticated `gh` and the repository's SSH `origin`.
-The script builds from the published tag and attaches `clipwire-X.Y.Z-linux-x86_64.tar.gz`, containing the
-executable and license notices. It skips the upload if that archive already exists. It does not
-create tags or releases.
+The script builds from the published tag and attaches `clipwire-X.Y.Z-linux-x86_64.tar.gz`, which
+contains the executable, desktop launcher, icon, and license notices. It skips the upload if that
+archive already exists. It does not create tags or releases.
 
 ## 📄 License
 

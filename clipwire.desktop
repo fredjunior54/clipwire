@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ClipWire
+Comment=Syncs the clipboard across machines over a TLS channel.
+Exec=clipwire
+Icon=clipwire
+Terminal=false
+Categories=Utility;

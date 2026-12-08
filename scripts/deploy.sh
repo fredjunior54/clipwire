@@ -47,9 +47,10 @@ cargo build --release --locked --target "$target" --target-dir "$work/target" \
 bin="$work/target/$target/release/clipwire"
 [[ $("$bin" --version) == "clipwire version $version" ]] || fail "The built executable does not match $tag."
 mkdir -p "$work/package/licenses"
-cp -- "$bin" "$work/source/LICENSE" "$work/package/"
+cp -- "$bin" "$work/source/LICENSE" "$work/source/clipwire.desktop" "$work/package/"
+cp -- "$work/source/assets/icon.png" "$work/package/clipwire.png"
 cp -- "$work/source/assets/fonts/"*.txt "$work/package/licenses/"
-tar -czf "$work/$asset" -C "$work/package" clipwire LICENSE licenses
+tar -czf "$work/$asset" -C "$work/package" clipwire clipwire.desktop clipwire.png LICENSE licenses
 
 gh release upload "$tag" "$work/$asset" --repo "$repo"
 printf 'Uploaded %s to https://github.com/%s/releases/tag/%s\n' "$asset" "$repo" "$tag"
