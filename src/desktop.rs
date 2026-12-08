@@ -172,7 +172,7 @@ impl ksni::Tray for Tray {
     }
 }
 
-pub fn run() -> Result<(), String> {
+pub fn run(start_minimized: bool) -> Result<(), String> {
     let runtime = Runtime::new().map_err(|e| format!("Start application runtime: {e}"))?;
     let state = State::open()?;
     let lock = state
@@ -180,13 +180,15 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("Open ClipWire instance lock: {e}"))?;
     match lock.try_lock() {
         Ok(()) => (),
+        Err(std::fs::TryLockError::WouldBlock) if start_minimized => return Ok(()),
         Err(std::fs::TryLockError::WouldBlock) => return runtime.block_on(show_running_window()),
         Err(e) => return Err(format!("Lock the ClipWire instance: {e}")),
     }
     let window = Arc::new(Window::default());
-    window.visible.store(true, Ordering::Relaxed);
+    window.visible.store(!start_minimized, Ordering::Relaxed);
     let _instance = match runtime.block_on(register_instance(window.clone())) {
         Ok(instance) => Some(instance),
+        Err(zbus::Error::NameTaken) if start_minimized => return Ok(()),
         Err(zbus::Error::NameTaken) => return runtime.block_on(show_running_window()),
         Err(error) => {
             tracing::debug!(%error, "Desktop activation service unavailable");
@@ -212,6 +214,10 @@ pub fn run() -> Result<(), String> {
     })
     .spawn()
     .ok();
+    if tray.is_none() && start_minimized {
+        tracing::warn!("System tray unavailable; opening the main window instead");
+        window.visible.store(true, Ordering::Relaxed);
+    }
     let app = Rc::new(RefCell::new(App::new(
         runtime.handle().clone(),
         state,
