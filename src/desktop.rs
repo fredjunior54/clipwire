@@ -19,6 +19,7 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+const PROJECT_PAGE: &str = "https://github.com/fredjunior54/clipwire";
 const UI_TICK: Duration = Duration::from_millis(150);
 const COMPARISON_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -288,7 +289,11 @@ fn open_window(
         },
         Box::new(move |cc| {
             style::install(&cc.egui_ctx);
-            Ok(Box::new(WindowView { window, app }))
+            Ok(Box::new(WindowView {
+                window,
+                app,
+                about_artwork: None,
+            }))
         }),
     )
     .map_err(|e| format!("Open ClipWire window: {e}"))
@@ -297,6 +302,7 @@ fn open_window(
 struct WindowView {
     window: Arc<Window>,
     app: Rc<RefCell<App>>,
+    about_artwork: Option<egui::TextureHandle>,
 }
 
 impl eframe::App for WindowView {
@@ -306,11 +312,13 @@ impl eframe::App for WindowView {
         let closing = ctx.input(|input| input.viewport().close_requested());
         if closing {
             app.decline();
+            app.about_open = false;
             self.window.visible.store(false, Ordering::Relaxed);
         } else if self.window.quit.load(Ordering::Relaxed)
             || !self.window.visible.load(Ordering::Relaxed)
         {
             app.decline();
+            app.about_open = false;
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else {
             if self.window.focus.swap(false, Ordering::Relaxed) {
@@ -328,7 +336,7 @@ impl eframe::App for WindowView {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        self.app.borrow_mut().draw(ui);
+        self.app.borrow_mut().draw(ui, &mut self.about_artwork);
     }
 }
 
@@ -355,6 +363,9 @@ struct App {
     waiting: bool,
     cleanup: Option<Cleanup>,
     reset_dialog: bool,
+    about_open: bool,
+    project_open: Option<JoinHandle<bool>>,
+    project_error: bool,
     status: String,
     error: Option<String>,
 }
@@ -386,6 +397,9 @@ impl App {
             waiting: false,
             cleanup: None,
             reset_dialog: false,
+            about_open: false,
+            project_open: None,
+            project_error: false,
             status: String::new(),
             error: None,
         };
@@ -661,7 +675,7 @@ impl App {
         }
     }
 
-    fn draw(&mut self, ui: &mut egui::Ui) {
+    fn draw(&mut self, ui: &mut egui::Ui, about_artwork: &mut Option<egui::TextureHandle>) {
         let (text, error) = if let Some(error) = &self.error {
             (error.as_str(), true)
         } else if self.waiting {
@@ -684,24 +698,11 @@ impl App {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.horizontal(|ui| {
                         style::wordmark(ui);
-                        if self.role.is_some() {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if style::action(
-                                        ui,
-                                        '\u{f014}',
-                                        "Reset",
-                                        self.cleanup.is_none(),
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.reset_dialog = true;
-                                    }
-                                },
-                            );
-                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if style::icon_action(ui, '\u{f05a}', "About ClipWire").clicked() {
+                                self.about_open = true;
+                            }
+                        });
                     });
                     ui.add_space(GAP);
                     self.mode_ui(ui);
@@ -716,9 +717,13 @@ impl App {
             });
         if self.reset_dialog {
             self.show_reset_dialog(ui.ctx());
-        } else {
+        } else if self.approval.is_some() {
+            self.about_open = false;
             self.pairing_dialog(ui.ctx());
+        } else if self.revoke.is_some() {
             self.revoke_dialog(ui.ctx());
+        } else if self.about_open {
+            self.about_dialog(ui.ctx(), about_artwork);
         }
     }
 }
@@ -726,7 +731,18 @@ impl App {
 impl App {
     fn mode_ui(&mut self, ui: &mut egui::Ui) {
         surface(ui, |ui| {
-            section(ui, '\u{f013}', "Device Mode");
+            ui.horizontal(|ui| {
+                section(ui, '\u{f013}', "Device Mode");
+                if self.role.is_some() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if style::action(ui, '\u{f014}', "Reset", self.cleanup.is_none(), true)
+                            .clicked()
+                        {
+                            self.reset_dialog = true;
+                        }
+                    });
+                }
+            });
             let mut server = self
                 .role
                 .map_or(self.first_server, |role| matches!(role, Role::Server));
@@ -858,6 +874,109 @@ impl App {
         {
             self.stop_job();
         }
+    }
+
+    fn about_dialog(&mut self, ctx: &egui::Context, artwork: &mut Option<egui::TextureHandle>) {
+        if self
+            .project_open
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+        {
+            self.project_error = self
+                .project_open
+                .take()
+                .is_some_and(|task| !self.runtime.block_on(task).unwrap_or(false));
+        }
+        if artwork.is_none() {
+            if let Ok(logo) =
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png"))
+            {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [logo.width as usize, logo.height as usize],
+                    &logo.rgba,
+                );
+                *artwork = Some(ctx.load_texture(
+                    "clipwire-about-logo",
+                    image,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+        }
+        let frame = egui::Frame::popup(&ctx.style_of(ctx.theme())).inner_margin(16);
+        let modal = egui::Modal::new(egui::Id::new("about-clipwire"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                let available = ctx.content_rect().size();
+                ui.set_width((available.x - 64.0).clamp(1.0, 360.0));
+                section(ui, '\u{f05a}', "About ClipWire");
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .max_height((available.y - 120.0).max(1.0))
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            if let Some(artwork) = artwork {
+                                let width = ui
+                                    .available_width()
+                                    .min((available.y - 240.0).clamp(96.0, 220.0));
+                                let size = artwork.size_vec2();
+                                ui.add(
+                                    egui::Image::new((
+                                        artwork.id(),
+                                        egui::vec2(width, width * size.y / size.x),
+                                    ))
+                                    .alt_text("ClipWire logo"),
+                                );
+                            }
+                            ui.label("Sync plain-text clipboards across Linux desktops over TLS.");
+                            ui.label(concat!("Version ", env!("CARGO_PKG_VERSION")));
+                            ui.label("Maintained by Fred Junior");
+                            if self.project_error {
+                                ui.colored_label(
+                                    ui.visuals().error_fg_color,
+                                    "Could not open the default browser.",
+                                );
+                            }
+                        });
+                    });
+                ui.add_space(GAP);
+                let buttons = |ui: &mut egui::Ui| {
+                    if style::action(
+                        ui,
+                        '\u{f0ac}',
+                        "Project page",
+                        self.project_open.is_none(),
+                        false,
+                    )
+                    .clicked()
+                    {
+                        self.project_error = false;
+                        self.project_open = Some(self.runtime.spawn_blocking(|| {
+                            std::process::Command::new("xdg-open")
+                                .arg(PROJECT_PAGE)
+                                .status()
+                                .is_ok_and(|status| status.success())
+                        }));
+                    }
+                    style::action(ui, '\u{f00d}', "Close", true, false).clicked()
+                };
+                let width = style::action_width(ui, '\u{f0ac}', "Project page")
+                    + style::action_width(ui, '\u{f00d}', "Close")
+                    + ui.spacing().item_spacing.x;
+                if width.ceil() <= ui.available_width() {
+                    ui.vertical_centered(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(width.ceil(), 32.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            buttons,
+                        )
+                        .inner
+                    })
+                    .inner
+                } else {
+                    ui.horizontal_wrapped(buttons).inner
+                }
+            });
+        self.about_open = !(modal.inner || modal.should_close());
     }
 
     fn show_reset_dialog(&mut self, ctx: &egui::Context) {

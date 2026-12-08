@@ -165,6 +165,18 @@ pub(super) fn action(
     enabled: bool,
     destructive: bool,
 ) -> egui::Response {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(action_text(icon, label, destructive)).min_size(egui::vec2(0.0, 32.0)),
+    )
+}
+
+pub(super) fn action_width(ui: &egui::Ui, icon: char, label: &str) -> f32 {
+    let width = ui.fonts_mut(|fonts| fonts.layout_job(action_text(icon, label, false)).size().x);
+    width + 2.0 * ui.spacing().button_padding.x
+}
+
+fn action_text(icon: char, label: &str, destructive: bool) -> egui::text::LayoutJob {
     let accent = if destructive { RED } else { MAUVE };
     let mut text = egui::text::LayoutJob::default();
     text.append(
@@ -180,10 +192,19 @@ pub(super) fn action(
             if destructive { RED } else { TEXT },
         ),
     );
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(text).min_size(egui::vec2(0.0, 32.0)),
-    )
+    text
+}
+
+pub(super) fn icon_action(ui: &mut egui::Ui, icon: char, label: &str) -> egui::Response {
+    let icon = RichText::new(icon.to_string())
+        .family(symbols())
+        .size(16.0)
+        .color(MAUVE);
+    let response = ui.add(egui::Button::new(icon).min_size(egui::vec2(32.0, 32.0)));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    response.on_hover_text(label)
 }
 
 pub(super) fn status(ui: &mut egui::Ui, text: &str, error: bool) {

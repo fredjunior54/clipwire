@@ -2,7 +2,7 @@
   <img src="assets/logo.png" alt="ClipWire logo" width="220">
 </p>
 <h1 align="center">ClipWire</h1>
-<p align="center"><strong>V0.1.17</strong></p>
+<p align="center"><strong>V0.1.18</strong></p>
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Linux-333333" alt="Platform: Linux">
   <img src="https://img.shields.io/badge/transport-TLS%201.3-006B54" alt="Transport: TLS 1.3">
@@ -65,10 +65,13 @@ action. Choose **Quit** to stop syncing and exit, even while the window is hidde
 `clipwire` again opens the existing window instead of starting a second instance. Without a tray,
 closing the window exits the app.
 
+Select the information icon in the window header to open **About ClipWire** and find the version
+and a link to the project page.
+
 Use `clipwire --help` for the available options and `clipwire --version` (or `-V`) for the version:
 
 ```text
-clipwire version 0.1.17
+clipwire version 0.1.18
 ```
 
 ### 🧰 Helper Script
@@ -96,7 +99,8 @@ saved settings. This can be useful when starting ClipWire with your graphical se
 - **Revoke a client:** Stop the server, open **Paired Clients**, and revoke the matching client ID.
   The client shows its ID on its configuration screen. Start the server again; only the revoked
   client needs to pair again. The server's certificate does not change.
-- **Reset:** Open **Reset** in either mode and confirm to stop that session, restore that mode's
+- **Reset:** Select **Reset** on the right side of the **Device Mode** card in either mode and
+  confirm to stop that session, restore that mode's
   defaults, and return to device mode selection. A server reset deletes its identity and all client
   authorizations, so every client must pair again. A client reset forgets its saved server locally;
   it does not revoke authorization on the server. Reset does not delete the other mode's data.
