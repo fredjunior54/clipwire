@@ -927,9 +927,10 @@ impl App {
                                     .alt_text("ClipWire logo"),
                                 );
                             }
-                            ui.label("Sync plain-text clipboards across Linux desktops over TLS.");
+                            ui.label("Syncs the clipboard across machines over a TLS channel.");
                             ui.label(concat!("Version ", env!("CARGO_PKG_VERSION")));
                             ui.label("Maintained by Fred Junior");
+                            ui.label("MIT License");
                             if self.project_error {
                                 ui.colored_label(
                                     ui.visuals().error_fg_color,

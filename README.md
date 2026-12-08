@@ -2,14 +2,14 @@
   <img src="assets/logo.png" alt="ClipWire logo" width="220">
 </p>
 <h1 align="center">ClipWire</h1>
-<p align="center"><strong>V0.1.19</strong></p>
+<p align="center"><strong>V0.1.20</strong></p>
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Linux-333333" alt="Platform: Linux">
   <img src="https://img.shields.io/badge/transport-TLS%201.3-006B54" alt="Transport: TLS 1.3">
   <img src="https://img.shields.io/badge/language-Rust-CE412B?logo=rust&amp;logoColor=white" alt="Language: Rust">
 </p>
 
-> Sync plain-text clipboards across Linux machines over **TLS 1.3**.
+> Syncs the clipboard across machines over a TLS channel.
 
 ## 📖 Description
 
@@ -28,6 +28,16 @@ any connected machine to make it available to paste on the others. Images and fi
   does not require a VPN.
 
 ## 📦 Installation
+
+### 🐧 Arch Linux
+
+Once `clipwire-bin` is available in the AUR, install it with:
+
+```bash
+paru -S clipwire-bin
+```
+
+### 🛠️ Build from Source
 
 ```bash
 git clone https://github.com/fredjunior54/clipwire.git
@@ -71,16 +81,7 @@ and a link to the project page.
 Use `clipwire --help` for the available options and `clipwire --version` (or `-V`) for the version:
 
 ```text
-clipwire version 0.1.19
-```
-
-### 🧰 Helper Script
-
-`run.sh` waits **10 seconds** and launches the desktop app from `target/release/clipwire` with its
-saved settings. This can be useful when starting ClipWire with your graphical session:
-
-```bash
-./run.sh
+clipwire version 0.1.20
 ```
 
 ## ⚙️ Configuration
@@ -134,7 +135,8 @@ saved settings. This can be useful when starting ClipWire with your graphical se
 │   ├── fonts/             # Desktop fonts and licenses
 │   ├── icon.png           # Window and tray icon
 │   └── logo.png           # README logo
-├── run.sh                 # Launches the desktop app
+├── LICENSE                # MIT license
+├── deploy.sh              # Manually uploads the Linux x86_64 binary archive
 ├── scripts/
 │   └── bump-version.sh    # Bumps the patch version and syncs the README
 └── src/
@@ -164,6 +166,15 @@ saved settings. This can be useful when starting ClipWire with your graphical se
   See [`AGENTS.md`](AGENTS.md) for the release workflow.
 - **Runtime:** ClipWire runs in your graphical session, not as a headless daemon.
 
+### 📤 Binary Deployment
+
+Maintainers can run `./deploy.sh` manually on Linux x86_64 after publishing the tag and GitHub
+release for the version in `Cargo.toml`. Use an authenticated `gh` and the repository's SSH `origin`.
+The script builds from the published tag and attaches `clipwire-linux-x86_64.tar.gz`, containing the
+executable and license notices. It skips the upload if that archive already exists. It does not
+create tags or releases.
+
 ## 📄 License
 
-Personal use. The bundled fonts have [separate licenses](assets/fonts/NERD-FONTS.txt).
+ClipWire is licensed under the [MIT License](LICENSE). The bundled fonts have
+[separate licenses](assets/fonts/NERD-FONTS.txt).
