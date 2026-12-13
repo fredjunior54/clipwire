@@ -16,13 +16,15 @@ pub enum Message {
 
 /// Upper bound for a single framed message (16 MiB).
 pub const MAX_MESSAGE_SIZE: u32 = 16 * 1024 * 1024;
+// Bincode encodes a 4-byte variant tag and an 8-byte string length.
+pub const MAX_CLIPBOARD_TEXT: usize = MAX_MESSAGE_SIZE as usize - 12;
 
 /// Serializes `msg` into a length-prefixed frame: `[u32 big-endian length][bincode payload]`.
 pub fn encode_message(msg: &Message) -> Result<Vec<u8>, String> {
-    let payload = bincode::serialize(msg).map_err(|e| e.to_string())?;
-    if payload.len() > MAX_MESSAGE_SIZE as usize {
+    if bincode::serialized_size(msg).map_err(|e| e.to_string())? > u64::from(MAX_MESSAGE_SIZE) {
         return Err("Message exceeds the 16 MiB limit.".into());
     }
+    let payload = bincode::serialize(msg).map_err(|e| e.to_string())?;
     let len = payload.len() as u32;
 
     let mut frame = Vec::with_capacity(4 + payload.len());

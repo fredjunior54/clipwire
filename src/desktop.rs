@@ -33,6 +33,7 @@ struct Approval {
 
 enum Event {
     Status(String),
+    ClipboardLimit(bool),
     Approve(Approval),
     Paired(String, String),
     Waiting,
@@ -373,6 +374,7 @@ struct App {
     project_open: Option<JoinHandle<bool>>,
     project_error: bool,
     status: String,
+    clipboard_limit: bool,
     error: Option<String>,
 }
 
@@ -407,6 +409,7 @@ impl App {
             project_open: None,
             project_error: false,
             status: String::new(),
+            clipboard_limit: false,
             error: None,
         };
         match app.role {
@@ -424,6 +427,7 @@ impl App {
         let (outbox, events) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel();
         self.error = None;
+        self.clipboard_limit = false;
         self.waiting = false;
         self.job = Some(Job {
             handle: task(outbox, stopped),
@@ -467,11 +471,15 @@ impl App {
                 let clipboard = Arc::from(clipboard::detect_backend()?);
                 state.save_desktop_settings(&settings)?;
                 let _ = events.send(Event::Status(format!("Listening on {listen}")));
+                let clipboard_events = events.clone();
                 server::serve(
                     listener,
                     state,
                     clipboard,
                     move |code, peer| confirm(events.clone(), peer.ip().to_string(), code),
+                    move |limited| {
+                        let _ = clipboard_events.send(Event::ClipboardLimit(limited));
+                    },
                     async {
                         let _ = stopped.await;
                     },
@@ -632,6 +640,10 @@ impl App {
                 match event {
                     Event::Status(status) if job.stop.is_some() => self.status = status,
                     Event::Status(_) => (),
+                    Event::ClipboardLimit(limited) if job.stop.is_some() => {
+                        self.clipboard_limit = limited
+                    }
+                    Event::ClipboardLimit(_) => (),
                     Event::Approve(approval)
                         if job.stop.is_some() && !approval.answer.is_closed() =>
                     {
@@ -659,6 +671,7 @@ impl App {
                         .err();
                 }
                 self.decline();
+                self.clipboard_limit = false;
                 self.waiting = false;
                 self.status = match self.role {
                     Some(Role::Server) => {
@@ -684,6 +697,8 @@ impl App {
     fn draw(&mut self, ui: &mut egui::Ui, about_artwork: &mut Option<egui::TextureHandle>) {
         let (text, error) = if let Some(error) = &self.error {
             (error.as_str(), true)
+        } else if self.clipboard_limit {
+            (clipboard::LIMIT_NOTICE, true)
         } else if self.waiting {
             ("Waiting for server confirmation…", false)
         } else if self.status.is_empty() {
@@ -1101,7 +1116,11 @@ async fn sync_client(paired: Pairing, events: &Events) -> Result<(), String> {
             Ok(stream) => {
                 retry = 1;
                 let _ = events.send(Event::Status(format!("Connected to {}", paired.address)));
-                match client::run(stream, clipboard.clone()).await {
+                match client::run(stream, &*clipboard, |limited| {
+                    let _ = events.send(Event::ClipboardLimit(limited));
+                })
+                .await
+                {
                     Ok(()) => "Connection closed.".into(),
                     Err(error) => error,
                 }
@@ -1111,6 +1130,7 @@ async fn sync_client(paired: Pairing, events: &Events) -> Result<(), String> {
             }
             Err(error) => error,
         };
+        let _ = events.send(Event::ClipboardLimit(false));
         let _ = events.send(Event::Status(format!("{error} Retrying in {retry}s…")));
         tokio::time::sleep(Duration::from_secs(retry)).await;
         retry = (retry * 2).min(30);

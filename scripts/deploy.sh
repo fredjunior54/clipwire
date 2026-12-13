@@ -15,7 +15,7 @@ fail() {
   exit 1
 }
 
-[[ $# == 0 ]] || fail "Usage: ./deploy.sh"
+[[ $# == 0 ]] || fail "Usage: ./scripts/deploy.sh"
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Expected a numeric [package].version in Cargo.toml.'
 tag="v$version"
 asset="clipwire-${version}-linux-x86_64.tar.gz"
@@ -42,10 +42,15 @@ work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 mkdir "$work/source"
 git archive "$commit" | tar -x -C "$work/source"
-cargo build --release --locked --target "$target" --target-dir "$work/target" \
-  --manifest-path "$work/source/Cargo.toml"
+command -v docker >/dev/null || fail 'Install Docker to build and verify the Debian 12 binary.'
+docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" \
+  --env CARGO_HOME=/work/cargo --volume "$work:/work" --workdir /work/source \
+  rust:1-bookworm bash -euc '
+    test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.36"
+    cargo build --release --locked --target "$1" --target-dir /work/target
+    test "$("/work/target/$1/release/clipwire" --version)" = "clipwire version $2"
+  ' bash "$target" "$version"
 bin="$work/target/$target/release/clipwire"
-[[ $("$bin" --version) == "clipwire version $version" ]] || fail "The built executable does not match $tag."
 mkdir -p "$work/package/licenses"
 cp -- "$bin" "$work/source/LICENSE" "$work/source/clipwire.desktop" "$work/package/"
 cp -- "$work/source/assets/icon.png" "$work/package/clipwire.png"

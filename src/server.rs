@@ -1,4 +1,4 @@
-use crate::clipboard::Clipboard;
+use crate::clipboard::{self, Clipboard, Read};
 use crate::pairing::{pair_server, within};
 use crate::protocol::{encode_message, read_control, read_message, write_message, Message};
 use crate::state::State;
@@ -22,6 +22,7 @@ pub(crate) async fn serve<F, Fut>(
     state: State,
     clipboard: Arc<dyn Clipboard>,
     approve: F,
+    report_limit: impl Fn(bool) + Clone + Send + Sync + 'static,
     stop: impl Future<Output = ()>,
 ) -> Result<(), String>
 where
@@ -38,31 +39,27 @@ where
     let peers: PeerMap = Arc::new(Mutex::new(HashMap::new()));
 
     // Shared "last known clipboard" so applying a remote update does not echo back
-    let last: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let last = Arc::new(Mutex::new(Some(Read::NoText)));
 
     // Spawn clipboard polling task for the server itself
     let server_clipboard = clipboard.clone();
     let server_peers = peers.clone();
     let last_poll = last.clone();
     let mut tasks = JoinSet::new();
+    let poll_limit = report_limit.clone();
     tasks.spawn(async move {
         loop {
             tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
 
-            let to_send = {
+            let update = {
                 let mut guard = last_poll.lock().await;
-                match server_clipboard.read() {
-                    Ok(content) if content != *guard => {
-                        *guard = content.clone();
-                        tracing::info!("📋 Server clipboard changed ({} bytes)", content.len());
-                        Some(content)
-                    }
-                    _ => None,
-                }
+                clipboard::changed(&*server_clipboard, &mut guard).await
             };
-
-            if let Some(content) = to_send {
-                broadcast(&server_peers, &Message::ClipboardUpdate { content }, None).await;
+            if let Some(update) = update {
+                poll_limit(matches!(update, Read::TooLarge));
+                if let Read::Text(content) = update {
+                    broadcast(&server_peers, &Message::ClipboardUpdate { content }, None).await;
+                }
             }
         }
     });
@@ -92,6 +89,7 @@ where
         let last = last.clone();
 
         let approve = approve.clone();
+        let report_limit = report_limit.clone();
         tasks.spawn(async move {
             let result = async {
                 let mut stream = within(tls::HANDSHAKE_TIMEOUT, async {
@@ -119,7 +117,16 @@ where
                         .await
                     }
                     Message::Authenticate(token) if state.allows(&token) => {
-                        handle_client(stream, next_id, peers, clipboard, last, permit).await
+                        handle_client(
+                            stream,
+                            next_id,
+                            peers,
+                            clipboard,
+                            last,
+                            report_limit,
+                            permit,
+                        )
+                        .await
                     }
                     _ => {
                         within(
@@ -144,7 +151,8 @@ async fn handle_client(
     peer_id: u64,
     peers: PeerMap,
     clipboard: Arc<dyn Clipboard>,
-    last: Arc<Mutex<String>>,
+    last: Arc<Mutex<Option<Read>>>,
+    report_limit: impl Fn(bool),
     permit: OwnedSemaphorePermit,
 ) -> Result<(), String> {
     let (outbox, inbox) = watch::channel(None);
@@ -159,7 +167,7 @@ async fn handle_client(
         drop(permit);
         let (read_half, write_half) = async_io::split(stream);
         tokio::select! {
-            result = receive_updates(read_half, peer_id, &peers, &*clipboard, &last) => result,
+            result = receive_updates(read_half, peer_id, &peers, &*clipboard, &last, report_limit) => result,
             result = send_updates(write_half, inbox) => result,
         }
     }
@@ -173,7 +181,8 @@ async fn receive_updates(
     peer_id: u64,
     peers: &PeerMap,
     clipboard: &dyn Clipboard,
-    last: &Mutex<String>,
+    last: &Mutex<Option<Read>>,
+    report_limit: impl Fn(bool),
 ) -> Result<(), String> {
     // Read messages from client
     loop {
@@ -196,10 +205,15 @@ async fn receive_updates(
                 // Apply to server's local clipboard and remember it (no echo)
                 {
                     let mut guard = last.lock().await;
-                    if let Err(e) = clipboard.write(&content) {
-                        tracing::error!("❌ Failed to write to server clipboard: {}", e);
+                    match clipboard.write(&content).await {
+                        Ok(()) => {
+                            if matches!(*guard, Some(Read::TooLarge)) {
+                                report_limit(false);
+                            }
+                            *guard = Some(Read::Text(content.clone()));
+                        }
+                        Err(error) => tracing::warn!(%error, "Failed to write server clipboard"),
                     }
-                    *guard = content.clone();
                 }
 
                 // Broadcast to all other peers

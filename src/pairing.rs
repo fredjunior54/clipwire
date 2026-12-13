@@ -130,7 +130,8 @@ pub fn format_code(code: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clipboard::Clipboard;
+    use crate::clipboard::{Clipboard, Read};
+    use async_trait::async_trait;
     use std::sync::{Arc, Mutex};
     use tokio::net::TcpListener;
 
@@ -144,12 +145,13 @@ mod tests {
     #[derive(Default)]
     struct MemoryClipboard(Mutex<String>);
 
+    #[async_trait]
     impl Clipboard for MemoryClipboard {
-        fn read(&self) -> Result<String, String> {
-            Ok(self.0.lock().unwrap().clone())
+        async fn read(&self) -> Result<Read, String> {
+            Ok(Read::Text(self.0.lock().unwrap().clone()))
         }
 
-        fn write(&self, content: &str) -> Result<(), String> {
+        async fn write(&self, content: &str) -> Result<(), String> {
             *self.0.lock().unwrap() = content.to_owned();
             Ok(())
         }
@@ -199,6 +201,7 @@ mod tests {
             State::at(server_path).unwrap(),
             clipboard.clone(),
             |_, _| async { Ok(false) },
+            |_| (),
             std::future::pending(),
         ));
         let mut stored = State::at(client_path).unwrap().pairing().unwrap().unwrap();
@@ -219,7 +222,7 @@ mod tests {
             read_control(&mut stranger).await.unwrap(),
             Message::Rejected
         ));
-        assert_eq!(clipboard.read().unwrap(), "");
+        assert_eq!(clipboard.read().await.unwrap(), Read::Text(String::new()));
 
         let real_token = stored.token;
         stored.token = [0; 32];
@@ -240,7 +243,7 @@ mod tests {
             .is_err());
 
         // Paired clients keep syncing even when all pending connection slots are occupied.
-        clipboard.write("server update").unwrap();
+        clipboard.write("server update").await.unwrap();
         let msg = within(
             Duration::from_secs(3),
             crate::protocol::read_message(&mut receiver),
@@ -270,7 +273,10 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(msg, Message::ClipboardUpdate { content } if content == "client update"));
-        assert_eq!(clipboard.read().unwrap(), "client update");
+        assert_eq!(
+            clipboard.read().await.unwrap(),
+            Read::Text("client update".into())
+        );
         assert!(within(
             Duration::from_millis(400),
             crate::protocol::read_message(&mut sender)

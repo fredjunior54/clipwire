@@ -2,7 +2,7 @@
   <img src="assets/logo.png" alt="ClipWire logo" width="220">
 </p>
 <h1 align="center">ClipWire</h1>
-<p align="center"><strong>V0.1.23</strong></p>
+<p align="center"><strong>V0.1.24</strong></p>
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Linux-333333" alt="Platform: Linux">
   <img src="https://img.shields.io/badge/transport-TLS%201.3-006B54" alt="Transport: TLS 1.3">
@@ -76,7 +76,7 @@ then select **Continue**.
    devices before creating a new pairing if one still shows an eight-digit code.
 
 On later launches, the server starts on its saved address and port. The paired client reconnects
-when the server is reachable. To use the **Device Mode** switch again, stop the server or disconnect
+when the server is reachable without sending text already in its clipboard. To use the **Device Mode** switch again, stop the server or disconnect
 from the current client session.
 
 When the system tray is available, closing the window hides it without stopping sync. Click the
@@ -95,7 +95,7 @@ and a link to the project page.
 Use `clipwire --help` for the available options and `clipwire --version` (or `-V`) for the version:
 
 ```text
-clipwire version 0.1.23
+clipwire version 0.1.24
 ```
 
 ## ⚙️ Configuration
@@ -132,7 +132,8 @@ clipwire version 0.1.23
 - Each side polls its local clipboard every **300 ms**. The server applies incoming changes locally
   and forwards them to the other connected clients. Each peer remembers the last value to avoid
   sending an update back. Messages use a **`[big-endian u32 length][bincode payload]`** frame with a
-  **16 MiB** payload limit.
+  **16 MiB** payload limit. Oversized copies are skipped and shown in the status bar without
+  disconnecting. If a clipboard command is missing, ClipWire names it in the status bar.
 - The server allows up to **32 pending connections** during TLS, authentication, or pairing. It closes
   additional connections while those slots are full without interrupting existing sync sessions.
 - The server keeps only the latest clipboard update waiting to be sent to each client. A slow client
@@ -184,10 +185,11 @@ clipwire version 0.1.23
 ### 📤 Binary Deployment
 
 Maintainers can run `./scripts/deploy.sh` manually on Linux x86_64 after publishing the tag and GitHub
-release for the version in `Cargo.toml`. Use an authenticated `gh` and the repository's SSH `origin`.
-The script builds from the published tag and attaches `clipwire-X.Y.Z-linux-x86_64.tar.gz`, which
-contains the executable, desktop launcher, icon, and license notices. It skips the upload if that
-archive already exists. It does not create tags or releases.
+release for the version in `Cargo.toml`. Use Docker, an authenticated `gh`, and the repository's SSH
+`origin`. The script builds from the published tag and checks the executable in Debian 12 (glibc
+2.36). It attaches `clipwire-X.Y.Z-linux-x86_64.tar.gz`, which contains the executable, desktop
+launcher, icon, and license notices. It skips the upload if that archive already exists and does not
+create tags or releases. For systems with older glibc, build from source.
 
 ## 📄 License
 
