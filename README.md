@@ -2,7 +2,7 @@
   <img src="assets/logo.png" alt="ClipWire logo" width="220">
 </p>
 <h1 align="center">ClipWire</h1>
-<p align="center"><strong>V0.1.25</strong></p>
+<p align="center"><strong>V0.1.26</strong></p>
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Linux-333333" alt="Platform: Linux">
   <img src="https://img.shields.io/badge/transport-TLS%201.3-006B54" alt="Transport: TLS 1.3">
@@ -95,7 +95,7 @@ and a link to the project page.
 Use `clipwire --help` for the available options and `clipwire --version` (or `-V`) for the version:
 
 ```text
-clipwire version 0.1.25
+clipwire version 0.1.26
 ```
 
 ## ⚙️ Configuration
@@ -184,12 +184,15 @@ clipwire version 0.1.25
 
 ### 📤 Binary Deployment
 
-Maintainers can run `./scripts/deploy.sh` manually on Linux x86_64 after publishing the tag and GitHub
-release for the version in `Cargo.toml`. Use Docker, an authenticated `gh`, and the repository's SSH
-`origin`. The script builds from the published tag and checks the executable in Debian 12 (glibc
-2.36). It attaches `clipwire-X.Y.Z-linux-x86_64.tar.gz`, which contains the executable, desktop
-launcher, icon, and license notices. It skips the upload if that archive already exists and does not
-create tags or releases. For systems with older glibc, build from source.
+Maintainers can run `./scripts/deploy.sh` manually on Linux x86_64. Use Docker, an authenticated `gh`,
+and the repository's SSH `origin`. If the tag for the version in `Cargo.toml` is missing on GitHub,
+the script tags the published `main` commit and pushes the tag. It never moves an existing tag.
+If there is no published release for the tag, publish one on GitHub and rerun the script.
+
+The script builds from the tag and checks the executable in Debian 12 (glibc 2.36). It attaches
+`clipwire-X.Y.Z-linux-x86_64.tar.gz`, which contains the executable, desktop launcher, icon, and
+license notices. It skips the upload if that archive already exists. For systems with older glibc,
+build from source.
 
 ## 📄 License
 

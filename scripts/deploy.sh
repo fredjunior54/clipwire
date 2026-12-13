@@ -4,11 +4,15 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 repo=fredjunior54/clipwire
+remote="git@github.com:$repo.git"
 target=x86_64-unknown-linux-gnu
-version=$(awk '
-  /^\[/ { package = ($0 ~ /^\[package\][[:space:]]*$/) }
-  package && /^version[[:space:]]*=/ { split($0, fields, "\""); print fields[2] }
-' Cargo.toml)
+
+manifest_version() {
+  awk '
+    /^\[/ { package = ($0 ~ /^\[package\][[:space:]]*$/) }
+    package && /^version[[:space:]]*=/ { split($0, fields, "\""); print fields[2] }
+  ' "$@"
+}
 
 fail() {
   printf 'Error: %s\n' "$*" >&2
@@ -16,22 +20,42 @@ fail() {
 }
 
 [[ $# == 0 ]] || fail "Usage: ./scripts/deploy.sh"
+version=$(manifest_version Cargo.toml)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Expected a numeric [package].version in Cargo.toml.'
 tag="v$version"
 asset="clipwire-${version}-linux-x86_64.tar.gz"
 [[ $(uname -sm) == 'Linux x86_64' ]] || fail 'Run this script on Linux x86_64.'
-[[ $(git remote get-url --push --all origin) == "git@github.com:$repo.git" ]] || fail 'Unexpected origin push destination.'
+[[ $(git remote get-url --push --all origin) == "$remote" ]] || fail 'Unexpected origin push destination.'
 
-if ! commit=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}"); then
-  fail "Local tag $tag is missing. Fetch the published tag first."
+tag_ref="refs/tags/$tag"
+remote_tag_commit() {
+  git ls-remote "$remote" "$tag_ref" "$tag_ref^{}" |
+    awk -v ref="$tag_ref" '$2 == ref { tag = $1 } $2 == ref "^{}" { peeled = $1 } END { print (peeled ? peeled : tag) }'
+}
+
+remote_commit=$(remote_tag_commit)
+if [[ -n $remote_commit ]]; then
+  if ! git show-ref --verify --quiet "$tag_ref"; then
+    git fetch --no-tags "$remote" "$tag_ref:$tag_ref"
+  fi
+else
+  main=$(git ls-remote --refs "$remote" refs/heads/main | awk '{ print $1 }')
+  [[ -n $main && $(git rev-parse HEAD) == "$main" ]] || fail "Check out the published main commit before creating $tag."
+  [[ $(git show HEAD:Cargo.toml | manifest_version) == "$version" ]] || fail "Version $version is not in the published main commit."
+  if ! git show-ref --verify --quiet "$tag_ref"; then
+    git tag -a "$tag" "$main" -m "$tag"
+  fi
+  [[ $(git rev-parse --verify "$tag_ref^{commit}") == "$main" ]] || fail "Local tag $tag does not point to the published main commit."
+  git push origin "$tag_ref"
+  remote_commit=$(remote_tag_commit)
 fi
-refs=$(git ls-remote "git@github.com:$repo.git" "refs/tags/$tag" "refs/tags/$tag^{}")
-remote_commit=$(awk -v ref="refs/tags/$tag" '$2 == ref { tag = $1 } $2 == ref "^{}" { peeled = $1 } END { print (peeled ? peeled : tag) }' <<<"$refs")
+commit=$(git rev-parse --verify "$tag_ref^{commit}")
 [[ $remote_commit == "$commit" ]] || fail "Tag $tag is missing on GitHub or does not match the local tag."
+[[ $(git show "$commit:Cargo.toml" | manifest_version) == "$version" ]] || fail "Tag $tag does not contain version $version."
 
 release=$(gh release view "$tag" --repo "$repo" --json tagName,isDraft,assets \
   --jq '.tagName + " " + (if .isDraft then "draft" else "published" end), (.assets[].name)') ||
-  fail "Could not read the GitHub release for $tag."
+  fail "Could not read the GitHub release for $tag. Publish the release before uploading a binary."
 [[ ${release%%$'\n'*} == "$tag published" ]] || fail "Publish the GitHub release for $tag before deploying."
 if grep -Fxq -- "$asset" <<<"$release"; then
   printf '%s already contains %s. Nothing to do.\n' "$tag" "$asset"
