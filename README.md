@@ -2,7 +2,7 @@
   <img src="assets/logo.png" alt="ClipWire logo" width="220">
 </p>
 <h1 align="center">ClipWire</h1>
-<p align="center"><strong>V0.1.26</strong></p>
+<p align="center"><strong>V0.1.27</strong></p>
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Linux-333333" alt="Platform: Linux">
   <img src="https://img.shields.io/badge/transport-TLS%201.3-006B54" alt="Transport: TLS 1.3">
@@ -79,11 +79,12 @@ On later launches, the server starts on its saved address and port. The paired c
 when the server is reachable without sending text already in its clipboard. To use the **Device Mode** switch again, stop the server or disconnect
 from the current client session.
 
-When the system tray is available, closing the window hides it without stopping sync. Click the
-**ClipWire** tray icon to toggle the window, or use the menu's **Show ClipWire** / **Hide ClipWire**
-action. Choose **Quit** to stop syncing and exit, even while the window is hidden. Running
-`clipwire` again opens the existing window instead of starting a second instance. Without a tray,
-closing the window exits the app.
+Closing the window with **X** hides it without stopping sync. ClipWire starts its tray service at
+launch. If your desktop supports it, click the **ClipWire** tray icon to toggle the window, or use
+**Show ClipWire** / **Hide ClipWire** in the tray menu. Without a tray, open ClipWire again from the
+app launcher or run `clipwire` to reopen the same window. If neither the tray nor launcher activation
+is available, the window stays visible. To stop syncing and exit, choose **Quit** in the window or
+in the tray menu.
 
 Use `clipwire --start-minimized` to start in the background with only the tray icon. If ClipWire is
 already running, this option leaves its window as-is. If no tray is available, it opens the window
@@ -95,7 +96,7 @@ and a link to the project page.
 Use `clipwire --help` for the available options and `clipwire --version` (or `-V`) for the version:
 
 ```text
-clipwire version 0.1.26
+clipwire version 0.1.27
 ```
 
 ## ⚙️ Configuration

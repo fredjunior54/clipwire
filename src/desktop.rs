@@ -69,11 +69,16 @@ struct Window {
     visible: AtomicBool,
     quit: AtomicBool,
     focus: AtomicBool,
+    tray_available: AtomicBool,
 }
 
 impl Window {
     fn toggle(&self) {
         self.visible.fetch_xor(true, Ordering::Relaxed);
+    }
+
+    fn quit(&self) {
+        self.quit.store(true, Ordering::Relaxed);
     }
 }
 
@@ -147,6 +152,13 @@ impl ksni::Tray for Tray {
     fn activate(&mut self, _: i32, _: i32) {
         self.window.toggle();
     }
+    fn watcher_online(&self) {
+        self.window.tray_available.store(true, Ordering::Relaxed);
+    }
+    fn watcher_offline(&self, _: ksni::OfflineReason) -> bool {
+        self.window.tray_available.store(false, Ordering::Relaxed);
+        true
+    }
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let label = if self.window.visible.load(Ordering::Relaxed) {
             "Hide ClipWire"
@@ -163,9 +175,7 @@ impl ksni::Tray for Tray {
             MenuItem::Separator,
             StandardItem {
                 label: "Quit".into(),
-                activate: Box::new(|tray: &mut Self| {
-                    tray.window.quit.store(true, Ordering::Relaxed)
-                }),
+                activate: Box::new(|tray: &mut Self| tray.window.quit()),
                 ..Default::default()
             }
             .into(),
@@ -187,7 +197,7 @@ pub fn run(start_minimized: bool) -> Result<(), String> {
     }
     let window = Arc::new(Window::default());
     window.visible.store(!start_minimized, Ordering::Relaxed);
-    let _instance = match runtime.block_on(register_instance(window.clone())) {
+    let instance = match runtime.block_on(register_instance(window.clone())) {
         Ok(instance) => Some(instance),
         Err(zbus::Error::NameTaken) if start_minimized => return Ok(()),
         Err(zbus::Error::NameTaken) => return runtime.block_on(show_running_window()),
@@ -199,7 +209,9 @@ pub fn run(start_minimized: bool) -> Result<(), String> {
     let settings = state.desktop_settings()?;
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
         .map_err(|e| format!("Decode ClipWire icon: {e}"))?;
-    let tray = (Tray {
+    // A watcher present at startup only triggers a callback when it goes offline.
+    window.tray_available.store(true, Ordering::Relaxed);
+    let tray = match (Tray {
         window: window.clone(),
         icon: ksni::Icon {
             width: icon.width as i32,
@@ -213,9 +225,17 @@ pub fn run(start_minimized: bool) -> Result<(), String> {
                 .collect(),
         },
     })
+    .assume_sni_available(true)
     .spawn()
-    .ok();
-    if tray.is_none() && start_minimized {
+    {
+        Ok(tray) => Some(tray),
+        Err(error) => {
+            window.tray_available.store(false, Ordering::Relaxed);
+            tracing::warn!(%error, "Could not start the system tray service");
+            None
+        }
+    };
+    if start_minimized && !window.tray_available.load(Ordering::Relaxed) {
         tracing::warn!("System tray unavailable; opening the main window instead");
         window.visible.store(true, Ordering::Relaxed);
     }
@@ -232,13 +252,17 @@ pub fn run(start_minimized: bool) -> Result<(), String> {
             if let Some(tray) = &tray {
                 tray.update(|_| ());
             }
-            if let Err(error) = open_window(window.clone(), icon.clone(), app.clone()) {
+            if let Err(error) = open_window(
+                window.clone(),
+                icon.clone(),
+                app.clone(),
+                instance.is_some(),
+            ) {
                 break Err(error);
             }
-            let Some(tray) = &tray else {
-                break Ok(());
-            };
-            tray.update(|_| ());
+            if let Some(tray) = &tray {
+                tray.update(|_| ());
+            }
         }
         while !window.visible.load(Ordering::Relaxed) && !window.quit.load(Ordering::Relaxed) {
             let mut app = app.borrow_mut();
@@ -273,7 +297,7 @@ pub fn run(start_minimized: bool) -> Result<(), String> {
     } else {
         result
     };
-    drop(_instance);
+    drop(instance);
     runtime.shutdown_timeout(Duration::from_secs(2));
     result
 }
@@ -282,6 +306,7 @@ fn open_window(
     window: Arc<Window>,
     icon: egui::IconData,
     app: Rc<RefCell<App>>,
+    can_relaunch: bool,
 ) -> Result<(), String> {
     eframe::run_native(
         "ClipWire",
@@ -299,6 +324,7 @@ fn open_window(
             Ok(Box::new(WindowView {
                 window,
                 app,
+                can_relaunch,
                 about_artwork: None,
             }))
         }),
@@ -309,6 +335,7 @@ fn open_window(
 struct WindowView {
     window: Arc<Window>,
     app: Rc<RefCell<App>>,
+    can_relaunch: bool,
     about_artwork: Option<egui::TextureHandle>,
 }
 
@@ -317,17 +344,23 @@ impl eframe::App for WindowView {
         ctx.request_repaint_after(UI_TICK);
         let mut app = self.app.borrow_mut();
         let closing = ctx.input(|input| input.viewport().close_requested());
-        if closing {
+        let quit = self.window.quit.load(Ordering::Relaxed);
+        let hide = closing || !self.window.visible.load(Ordering::Relaxed);
+        let can_hide = self.can_relaunch || self.window.tray_available.load(Ordering::Relaxed);
+        if quit || hide && can_hide {
             app.decline();
             app.about_open = false;
             self.window.visible.store(false, Ordering::Relaxed);
-        } else if self.window.quit.load(Ordering::Relaxed)
-            || !self.window.visible.load(Ordering::Relaxed)
-        {
-            app.decline();
-            app.about_open = false;
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+            if !closing {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
         } else {
+            if hide {
+                self.window.visible.store(true, Ordering::Relaxed);
+                if closing {
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                }
+            }
             if self.window.focus.swap(false, Ordering::Relaxed) {
                 if ctx.input(|input| input.viewport().minimized == Some(true)) {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
@@ -343,7 +376,9 @@ impl eframe::App for WindowView {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        self.app.borrow_mut().draw(ui, &mut self.about_artwork);
+        self.app
+            .borrow_mut()
+            .draw(ui, &mut self.about_artwork, &self.window);
     }
 }
 
@@ -694,7 +729,12 @@ impl App {
         }
     }
 
-    fn draw(&mut self, ui: &mut egui::Ui, about_artwork: &mut Option<egui::TextureHandle>) {
+    fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        about_artwork: &mut Option<egui::TextureHandle>,
+        window: &Window,
+    ) {
         let (text, error) = if let Some(error) = &self.error {
             (error.as_str(), true)
         } else if self.clipboard_limit {
@@ -712,7 +752,16 @@ impl App {
                     .fill(style::MANTLE)
                     .inner_margin(egui::Margin::symmetric(20, 8)),
             )
-            .show(ui, |ui| style::status(ui, text, error));
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if style::action(ui, '\u{f011}', "Quit", true, true).clicked() {
+                        window.quit();
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        style::status(ui, text, error);
+                    });
+                });
+            });
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(BASE).inner_margin(20))
             .show(ui, |ui| {
